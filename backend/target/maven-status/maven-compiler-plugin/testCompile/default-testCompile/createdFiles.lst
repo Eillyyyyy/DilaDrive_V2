@@ -1,0 +1,16 @@
+com\diladrive\Phase5IntegrationTest.class
+com\diladrive\FoundationIntegrationTest$ProbeController.class
+com\diladrive\security\RevokedTokensTest.class
+com\diladrive\service\ReassignmentPolicyTest.class
+com\diladrive\service\AccountRulesTest.class
+com\diladrive\security\JwtVerifierTest.class
+com\diladrive\Phase5IntegrationTest$RoutingFixture.class
+com\diladrive\dto\PricingInputTest.class
+com\diladrive\service\SuperAdminBootstrapServiceTest.class
+com\diladrive\Phase3IntegrationTest.class
+com\diladrive\FoundationIntegrationTest.class
+com\diladrive\Phase4IntegrationTest.class
+com\diladrive\FoundationIntegrationTest$ProbeRequest.class
+com\diladrive\service\VehicleServiceTest.class
+com\diladrive\storage\LocalPrivateFilesTest.class
+com\diladrive\Phase5IntegrationTest$RoutingFixture$1.class
