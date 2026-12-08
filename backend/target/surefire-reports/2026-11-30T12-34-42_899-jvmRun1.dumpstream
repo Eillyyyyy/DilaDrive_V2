@@ -1,3 +1,0 @@
-# Created at 2026-11-30T12:34:52.634
-Corrupted channel by directly writing to native stream in forked JVM 1. Stream '[0.013s][warning][cds] The shared archive file was created by a different version or build of HotSpot'.
-

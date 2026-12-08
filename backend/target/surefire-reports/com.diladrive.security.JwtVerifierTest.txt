@@ -1,4 +1,0 @@
--------------------------------------------------------------------------------
-Test set: com.diladrive.security.JwtVerifierTest
--------------------------------------------------------------------------------
-Tests run: 6, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 8.789 s -- in com.diladrive.security.JwtVerifierTest
