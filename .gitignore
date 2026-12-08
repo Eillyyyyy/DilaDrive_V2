@@ -1,1 +1,15 @@
 .phase2-local/
+/backend/target/
+private-files/
+
+# Local configuration and credentials
+.env
+.env.*
+!.env.example
+!.env.*.example
+firebase-admin.json
+*-firebase-adminsdk-*.json
+google-services.json
+key.properties
+*.jks
+*.keystore

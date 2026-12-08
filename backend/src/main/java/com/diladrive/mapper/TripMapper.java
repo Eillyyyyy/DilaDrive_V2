@@ -36,7 +36,10 @@ public class TripMapper {
                 booking.getEstimatedFare(), trip.getChargesConfirmedAt() == null ? null : trip.getFinalFare(),
                 admin ? charges(trip) : null,
                 history.stream().map(a -> new TripView.History(a.getId(), a.getDriver().getAccount().getFullName(),
-                        a.getVehicle().getPlateNumber(), a.getStatus().name())).toList());
+                        a.getVehicle().getPlateNumber(), a.getStatus().name(), local(a.getReservedFrom()),
+                        local(a.getReservedUntil()), local(a.getAssignedAt()))).toList(),
+                admin ? local(trip.getProofUploadedAt()) : null,
+                admin ? local(assignment.getAssignedAt()) : null);
     }
 
     private TripView.Charges charges(Trip trip) {

@@ -30,6 +30,7 @@ import org.springframework.security.access.AccessDeniedException;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -44,10 +45,11 @@ public class AccountService {
     private final PasswordEncoder passwords;
     private final NotificationRepository notifications;
     private final PrivateFiles files;
+    private final ApplicationEventPublisher events;
 
     public AccountService(AccountRepository accounts, CustomerRepository customers, DriverRepository drivers,
                           AccountMapper mapper, PasswordEncoder passwords, NotificationRepository notifications,
-                          PrivateFiles files) {
+                          PrivateFiles files, ApplicationEventPublisher events) {
         this.accounts = accounts;
         this.customers = customers;
         this.drivers = drivers;
@@ -55,6 +57,7 @@ public class AccountService {
         this.passwords = passwords;
         this.notifications = notifications;
         this.files = files;
+        this.events = events;
     }
 
     @Transactional
@@ -192,8 +195,9 @@ public class AccountService {
         boolean approved = request.decision() == Decision.VERIFIED;
         customer.recordVerification(approved ? VerificationStatus.VERIFIED : VerificationStatus.REJECTED,
                 find(actor), Instant.now(), reason);
-        notifications.save(new Notification(account, "ACCOUNT_VERIFICATION", "Account verification",
+        Notification saved = notifications.save(new Notification(account, "ACCOUNT_VERIFICATION", "Account verification",
                 approved ? "Your customer account was verified." : "Your customer verification was rejected."));
+        events.publishEvent(NotificationCreated.of(saved, account.getId()));
         return mapper.details(account, customer, null);
     }
 

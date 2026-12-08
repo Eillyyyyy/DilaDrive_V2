@@ -53,11 +53,13 @@ public class BusinessDocumentService {
     }
 
     @Transactional(readOnly = true)
-    public Page list(UUID actor, Type type, String reference, LocalDate from, LocalDate to, int page, int size) {
+    public Page list(UUID actor, Type type, String reference, String documentReference,
+                     UUID bookingId, LocalDate from, LocalDate to, int page, int size) {
         boolean customer = role(actor) == Role.CUSTOMER;
         if (from != null && to != null && from.isAfter(to)) throw new ServiceProblem(INVALID, "Document date range is reversed");
         var rows = documents.search(customer ? actor : null, customer, type == null ? null : type.name(),
-                SearchPattern.contains(reference), boundary(from), to == null ? null : boundary(to.plusDays(1)),
+                SearchPattern.contains(reference), SearchPattern.contains(documentReference), bookingId,
+                boundary(from), to == null ? null : boundary(to.plusDays(1)),
                 clock.instant(), PageRequest.of(page, size));
         return new Page(rows.stream().map(mapper::summary).toList(), page, size, rows.getTotalElements());
     }
@@ -75,7 +77,7 @@ public class BusinessDocumentService {
     }
 
     @Transactional(readOnly = true)
-    public byte[] pdf(UUID actor, Type type, UUID id) {
+    public Pdf pdf(UUID actor, Type type, UUID id) {
         var role = role(actor);
         return switch (type) {
             case QUOTATION -> {
@@ -83,13 +85,18 @@ public class BusinessDocumentService {
                 if (quotation.snapshot() == null || quotation.issuedAt() == null) {
                     throw new ServiceProblem(CONFLICT, "Issue the quotation before requesting its PDF");
                 }
-                yield pdf.quotation(quotation);
+                yield new Pdf(quotation.number(), pdf.quotation(quotation));
             }
             case PURCHASE_ORDER -> orders.download(actor, id);
-            case INVOICE -> pdf.invoice(mapper.invoice(invoice(actor, role, id)));
+            case INVOICE -> {
+                var invoice = mapper.invoice(invoice(actor, role, id));
+                yield new Pdf(invoice.number(), pdf.invoice(invoice));
+            }
             case RECEIPT -> {
                 var receipt = receipt(actor, role, id);
-                yield pdf.receipt(mapper.receipt(receipt, false), mapper.invoice(receipt.getInvoice()));
+                yield new Pdf(receipt.getNumber(),
+                        pdf.receipt(mapper.receipt(receipt, false), mapper.invoice(receipt.getInvoice()),
+                                receipt.getIssuedBy().getFullName()));
             }
         };
     }

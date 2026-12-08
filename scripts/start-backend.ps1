@@ -2,14 +2,16 @@
 param(
     [string]$PsqlPath,
     [string]$MavenPath,
-    [switch]$Build
+    [switch]$Build,
+    [switch]$NoPush
 )
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $variables = @('JAVA_HOME', 'DB_URL', 'DB_USER', 'DB_PASSWORD', 'PGPASSWORD',
     'DILADRIVE_BUFFER_MINUTES', 'DILADRIVE_SUPER_ADMIN_EMAIL',
-    'DILADRIVE_SUPER_ADMIN_PASSWORD', 'DILADRIVE_JWT_SECRET_BASE64')
+    'DILADRIVE_SUPER_ADMIN_PASSWORD', 'DILADRIVE_JWT_SECRET_BASE64', 'GEOAPIFY_AIRPORT_ZONES',
+    'DILADRIVE_FCM_ENABLED', 'DILADRIVE_FIREBASE_CREDENTIALS', 'FIREBASE_PROJECT_ID')
 $previous = @{}
 foreach ($name in $variables) { $previous[$name] = [Environment]::GetEnvironmentVariable($name, 'Process') }
 
@@ -190,6 +192,34 @@ ORDER BY c.relname;
         if ($LASTEXITCODE -ne 0) { throw 'Backend build failed.' }
         if (-not (Test-BootJar $jar)) { throw 'The build did not produce an executable Spring Boot JAR.' }
         Set-Content -LiteralPath $buildStamp -Value '' -Encoding ASCII
+    }
+    if ($env:GEOAPIFY_API_KEY -and [string]::IsNullOrWhiteSpace($env:GEOAPIFY_AIRPORT_ZONES)) {
+        # Passenger terminal feature bounds for KLIA T1, KLIA T2 and Subang Skypark Terminal 3.
+        $env:GEOAPIFY_AIRPORT_ZONES = '2.7500745,101.7019752,2.7559272,101.7089408;2.7416835,101.685183,2.7439603,101.6875649;3.131961,101.5520139,3.1340108,101.5545029'
+    }
+    # Firebase push: enabled only when a service account key exists outside the repository.
+    # Default location: %USERPROFILE%\.diladrive\firebase-admin.json. The key is never read or printed here.
+    $env:DILADRIVE_FCM_ENABLED = 'false'
+    if (-not $NoPush) {
+        if (-not $env:DILADRIVE_FIREBASE_CREDENTIALS) {
+            $defaultKey = Join-Path $userProfilePath '.diladrive/firebase-admin.json'
+            if ($env:GOOGLE_APPLICATION_CREDENTIALS) { $env:DILADRIVE_FIREBASE_CREDENTIALS = $env:GOOGLE_APPLICATION_CREDENTIALS }
+            elseif (Test-Path -LiteralPath $defaultKey -PathType Leaf) { $env:DILADRIVE_FIREBASE_CREDENTIALS = $defaultKey }
+        }
+        if ($env:DILADRIVE_FIREBASE_CREDENTIALS) {
+            $keyPath = [IO.Path]::GetFullPath($env:DILADRIVE_FIREBASE_CREDENTIALS)
+            $repoPath = [IO.Path]::GetFullPath($root).TrimEnd([char[]]'\/') + [IO.Path]::DirectorySeparatorChar
+            if ($keyPath.StartsWith($repoPath, [StringComparison]::OrdinalIgnoreCase)) {
+                throw 'Keep the Firebase service account key outside the repository.'
+            }
+            if (-not (Test-Path -LiteralPath $keyPath -PathType Leaf)) { throw 'The Firebase service account key file was not found.' }
+            $env:DILADRIVE_FIREBASE_CREDENTIALS = $keyPath
+            if (-not $env:FIREBASE_PROJECT_ID) { $env:FIREBASE_PROJECT_ID = 'diladrive-c2808' }
+            $env:DILADRIVE_FCM_ENABLED = 'true'
+            Write-Host "Firebase push requested for project $env:FIREBASE_PROJECT_ID. Check the 'Push delivery configured' log line."
+        } else {
+            Write-Host 'Firebase push disabled: no service account key found. The notification inbox still works.'
+        }
     }
     Write-Host "Starting DilaDrive V2 on http://localhost:8080 using $identity"
     & $java -jar $jar --spring.profiles.active=local --server.address=localhost --server.port=8080

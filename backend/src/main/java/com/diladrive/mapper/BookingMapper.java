@@ -12,11 +12,18 @@ import org.springframework.stereotype.Component;
 @Component
 public class BookingMapper {
     public BookingView view(Booking booking, Assignment assignment) {
+        return view(booking, assignment, false);
+    }
+
+    public BookingView view(Booking booking, Assignment assignment, boolean admin) {
         var account = booking.getCustomer().getAccount();
         var category = booking.getCategory();
+        var visible = assignment != null && (admin || assignment.getStatus() != Assignment.Status.HELD)
+                ? resource(assignment) : null;
         return new BookingView(booking.getId(), booking.getReference(), booking.getStatus(),
                 new BookingView.Customer(account.getId(), account.getFullName()),
-                new BookingView.Category(category.getId(), category.getName(), booking.getRateSnapshot(), booking.getEstimatedFare()),
+                new BookingView.Category(category.getId(), category.getName(), category.getMaxPassengers(),
+                        booking.getRateSnapshot(), booking.getEstimatedFare()),
                 new BookingInput.Location(booking.getPickupAddress(), booking.getPickupLat(), booking.getPickupLng()),
                 new BookingInput.Location(booking.getDropoffAddress(), booking.getDropoffLat(), booking.getDropoffLng()),
                 local(booking.getPickupAt()), local(booking.getEstimatedEndAt()), booking.getBufferMinutes(), booking.getPassengers(),
@@ -26,7 +33,12 @@ public class BookingMapper {
                 booking.getDistanceKm(), booking.getRateSnapshot(), booking.getExtraHourRateSnapshot(), booking.getEstimatedFare(),
                 booking.getQuotationRequired(), booking.getPoRequired(), booking.getRejectionReason(),
                 booking.getVerifiedBy() == null ? null : booking.getVerifiedBy().getId(), local(booking.getVerifiedAt()),
-                assignment == null ? null : resource(assignment));
+                assignment == null || assignment.getStatus() == Assignment.Status.HELD ? null : visible,
+                local(booking.getCreatedAt()), admin && assignment != null
+                        ? new BookingView.AssignmentDetails(assignment.getStatus().name(), visible,
+                            local(assignment.getReservedFrom()), local(assignment.getReservedUntil()),
+                            local(assignment.getAssignedAt()))
+                        : null, booking.getLegacyReference());
     }
 
     public BookingView.Resource resource(Assignment assignment) {

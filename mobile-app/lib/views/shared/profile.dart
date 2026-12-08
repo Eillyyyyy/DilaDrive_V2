@@ -1,221 +1,167 @@
 import 'package:flutter/material.dart';
-import 'package:image_picker/image_picker.dart';
 import '../../controllers/session_controller.dart';
 import '../../models/api_models.dart';
+import '../../theme/app_theme.dart';
 import '../../widgets/common.dart';
+import '../../widgets/dd.dart';
+import '../customer/update_account.dart';
 
-class Profile extends StatelessWidget {
-  const Profile(this.session,
-      {required this.notifications, this.documents, super.key});
+/// Sign out as the board's full-width danger button, after confirmation.
+class SignOutButton extends StatelessWidget {
+  const SignOutButton(this.session, {super.key});
   final SessionController session;
-  final VoidCallback notifications;
-  final VoidCallback? documents;
   @override
-  Widget build(BuildContext context) => ListenableBuilder(
-      listenable: session,
-      builder: (context, _) {
-        final account = object(session.profile['account']);
-        final customer = object(session.profile['customer']);
-        final driver = object(session.profile['driver']);
-        return Content([
-          section(context, text(account['fullName'])),
-          Text(text(account['email'])),
-          if (account['phone'] != null) Text(text(account['phone'])),
-          if (customer.isNotEmpty) ...[
-            StatusBadge(customer['verificationStatus']),
-            if (customer['rejectionReason'] != null)
-              Text('Verification reason: ${customer['rejectionReason']}'),
-            if (customer['companyName'] != null)
-              Text(text(customer['companyName'])),
-          ],
-          if (driver.isNotEmpty) ...[
-            Text('Licence: ${text(driver['licenceNumber'])}'),
-            Text('Expiry: ${text(driver['licenceExpiryDate'])}'),
-            OutlinedButton(
-                onPressed: () async {
-                  try {
-                    final image = await session.repository
-                        .file('/accounts/${account['id']}/documents/LICENCE');
-                    if (context.mounted) {
-                      await showDialog<void>(
-                          context: context,
-                          builder: (_) => Dialog(
-                              child: InteractiveViewer(
-                                  child: Image.memory(image))));
-                    }
-                  } catch (e) {
-                    if (context.mounted) notify(context, e);
-                  }
-                },
-                child: const Text('View licence image')),
-          ],
-          ListTile(
-              leading: const Icon(Icons.edit_outlined),
-              title: const Text('Edit profile'),
-              onTap: () => Navigator.push(
-                  context,
-                  MaterialPageRoute<void>(
-                      builder: (_) => EditProfile(session)))),
-          ListTile(
-              leading: const Icon(Icons.notifications_outlined),
-              title: const Text('Notifications'),
-              onTap: notifications),
-          if (documents != null)
-            ListTile(
-                leading: const Icon(Icons.folder_outlined),
-                title: const Text('Business documents'),
-                onTap: documents),
-          OutlinedButton(
-              onPressed: () async {
-                if (await confirm(
-                    context, 'Sign out?', 'You will need to sign in again.',
-                    action: 'Sign out')) {
-                  await session.logout();
-                }
-              },
-              child: const Text('Sign out')),
-        ]);
+  Widget build(BuildContext context) =>
+      DdButton('Sign out', kind: DdButtonKind.danger, onPressed: () async {
+        if (await confirm(
+            context, 'Sign out?', 'You will need to sign in again.',
+            action: 'Sign out')) {
+          await session.logout();
+        }
       });
 }
 
-class EditProfile extends StatefulWidget {
-  const EditProfile(this.session, {super.key});
-  final SessionController session;
+/// Profile tab body: [children] scroll, and [footer] sits at the bottom of
+/// the screen when they are short (`margin-top:auto`).
+class ProfileLayout extends StatelessWidget {
+  const ProfileLayout(
+      {required this.content, required this.footer, this.gap = 14, super.key});
+  final double gap;
+  final List<Widget> content;
+  final Widget footer;
   @override
-  State<EditProfile> createState() => _EditProfileState();
+  Widget build(BuildContext context) => CustomScrollView(slivers: [
+        SliverPadding(
+          padding: const EdgeInsets.fromLTRB(20, 16, 20, 0),
+          sliver: SliverList.list(children: [
+            for (var i = 0; i < content.length; i++) ...[
+              if (i > 0) SizedBox(height: gap),
+              content[i],
+            ],
+          ]),
+        ),
+        SliverFillRemaining(
+          hasScrollBody: false,
+          child: Padding(
+            padding: EdgeInsets.fromLTRB(20, gap, 20, 16),
+            child: Align(alignment: Alignment.bottomCenter, child: footer),
+          ),
+        ),
+      ]);
 }
 
-class _EditProfileState extends State<EditProfile> {
-  late final account = object(widget.session.profile['account']);
-  late final customer = object(widget.session.profile['customer']);
-  late final driver = object(widget.session.profile['driver']);
-  late final sources = {...account, ...customer, ...driver};
-  late final entries = {
-    for (final k in [
-      'fullName',
-      'phone',
-      'companyName',
-      'companyRegNo',
-      'companyAddress',
-      'contactPerson',
-      'licenceNumber',
-      'licenceExpiryDate'
-    ])
-      k: TextEditingController(text: text(sources[k], ''))
-  };
-  final form = GlobalKey<FormState>();
-  XFile? image;
-  bool busy = false;
+/// The board's identity card: avatar, name, role line and a status badge.
+class ProfileIdentity extends StatelessWidget {
+  const ProfileIdentity(
+      {required this.name, required this.role, this.status, super.key});
+  final String name, role;
+  final Object? status;
   @override
-  void dispose() {
-    for (final c in entries.values) {
-      c.dispose();
-    }
-    super.dispose();
-  }
+  Widget build(BuildContext context) => DdCard(
+        padding: const EdgeInsets.all(16),
+        child: Row(children: [
+          DdAvatar(name, size: 56),
+          const SizedBox(width: 12),
+          Expanded(
+              child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                Text(name, style: AppText.bold.copyWith(fontSize: 16)),
+                Text(role, style: AppText.sm.copyWith(color: AppColors.muted)),
+              ])),
+          if (status != null) ...[
+            const SizedBox(width: 10),
+            DdBadge(statusLabel(status), tone: statusTone(status)),
+          ],
+        ]),
+      );
+}
 
-  String val(String name) => entries[name]!.text.trim();
-  Future<void> pick() async {
-    try {
-      final result = await ImagePicker()
-          .pickImage(source: ImageSource.gallery, imageQuality: 85);
-      if (mounted && result != null) setState(() => image = result);
-    } catch (e) {
-      if (mounted) notify(context, e);
-    }
-  }
+/// "Customer Profile" board.
+class Profile extends StatelessWidget {
+  const Profile(this.session,
+      {required this.notifications,
+      this.documents,
+      this.unread = 0,
+      super.key});
+  final SessionController session;
+  final VoidCallback notifications;
+  final VoidCallback? documents;
+  final int unread;
 
-  Future<void> save() async {
-    if (!form.currentState!.validate()) return;
+  @override
+  Widget build(BuildContext context) {
+    final account = object(session.profile['account']);
+    final customer = object(session.profile['customer']);
     final corporate = customer['type'] == 'CORPORATE';
-    final licenceChanged = driver.isNotEmpty &&
-        (image != null ||
-            val('licenceNumber') != text(driver['licenceNumber'], '') ||
-            val('licenceExpiryDate') != text(driver['licenceExpiryDate'], ''));
-    if (licenceChanged &&
-        (!RegExp(r'^\d{4}-\d\d-\d\d$').hasMatch(val('licenceExpiryDate')) ||
-            DateTime.tryParse(val('licenceExpiryDate')) == null)) {
-      notify(context, 'Enter a licence expiry date in YYYY-MM-DD format.');
-      return;
-    }
-    final companyChanged = corporate &&
-        ['companyName', 'companyRegNo', 'companyAddress', 'contactPerson']
-            .any((k) => val(k) != text(customer[k], ''));
-    final data = <String, dynamic>{
-      if (val('fullName') != text(account['fullName'], ''))
-        'fullName': val('fullName'),
-      if (val('phone') != text(account['phone'], '')) 'phone': val('phone'),
-      if (companyChanged)
-        'customer': {
-          for (final key in [
-            'companyName',
-            'companyRegNo',
-            'companyAddress',
-            'contactPerson'
-          ])
-            key: val(key)
-        },
-      if (licenceChanged)
-        'driver': {
-          'licenceNumber': val('licenceNumber'),
-          'licenceExpiryDate': val('licenceExpiryDate')
-        },
-    };
-    if (data.isEmpty) {
-      Navigator.pop(context);
-      return;
-    }
-    setState(() => busy = true);
-    try {
-      final repo = widget.session.repository;
-      if (image == null) {
-        await repo.send('PATCH', '/accounts/me', data);
-      } else {
-        await repo.api.image(
-            'PATCH', '/accounts/me', 'licenceImage', image!.path,
-            jsonPart: 'account', metadata: data);
-      }
-      await widget.session.refresh();
-      if (mounted) {
-        notify(context, 'Profile saved.');
-        Navigator.pop(context);
-      }
-    } catch (e) {
-      if (mounted) notify(context, e);
-    } finally {
-      if (mounted) setState(() => busy = false);
-    }
+    final name = text(account['fullName']);
+    return Column(children: [
+      const DdHeader('Profile', onBack: null),
+      Expanded(
+        child: ProfileLayout(
+          content: [
+            ProfileIdentity(
+                name: name,
+                role: customer.isEmpty
+                    ? statusLabel(account['role'])
+                    : corporate
+                        ? 'Corporate customer'
+                        : 'Individual customer',
+                status: customer['verificationStatus']),
+            if (customer['verificationStatus'] == 'REJECTED')
+              DdAlert(
+                  text(customer['rejectionReason'],
+                      'Your account verification was rejected.'),
+                  title: 'Verification rejected',
+                  icon: DdIconData.info,
+                  kind: DdAlertKind.bad),
+            DdCard(
+                child: DdStack(gap: 12, [
+              DdSectionLabel('Account',
+                  trailing: customer.isEmpty
+                      ? null
+                      : DdLink('Edit profile',
+                          onPressed: () => Navigator.push<void>(
+                              context,
+                              MaterialPageRoute(
+                                  builder: (_) => UpdateAccount(session))))),
+              DdKeyValue('Email', text(account['email'])),
+              DdKeyValue('Phone', text(account['phone'], 'Not provided')),
+            ])),
+            if (corporate)
+              DdCard(
+                  child: DdStack(gap: 12, [
+                const DdSectionLabel('Company'),
+                DdKeyValue('Company', text(customer['companyName'])),
+                DdKeyValue('Registration no.',
+                    text(customer['companyRegNo'], 'Not provided')),
+                DdKeyValue('Address', text(customer['companyAddress'])),
+                DdKeyValue('Contact person', text(customer['contactPerson'])),
+              ])),
+            DdCard(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+              child: Column(children: [
+                DdListRow(
+                    icon: DdIconData.bell,
+                    label: 'Notifications',
+                    onTap: notifications,
+                    trailing: unread > 0
+                        ? DdBadge('$unread new',
+                            tone: (AppColors.info, AppColors.infoText))
+                        : null),
+                if (documents != null) ...[
+                  const DdRule(),
+                  DdListRow(
+                      icon: DdIconData.file,
+                      label: 'Quotations and invoices',
+                      onTap: documents),
+                ],
+              ]),
+            ),
+          ],
+          footer: SignOutButton(session),
+        ),
+      ),
+    ]);
   }
-
-  @override
-  Widget build(BuildContext context) => Scaffold(
-      appBar: AppBar(title: const Text('Edit profile')),
-      body: Form(
-          key: form,
-          child: Content([
-            field(entries['fullName']!, 'Full name', required: true),
-            field(entries['phone']!, 'Phone', keyboard: TextInputType.phone),
-            if (customer['type'] == 'CORPORATE') ...[
-              field(entries['companyName']!, 'Company name', required: true),
-              field(entries['companyRegNo']!, 'Registration number'),
-              field(entries['companyAddress']!, 'Company address',
-                  required: true),
-              field(entries['contactPerson']!, 'Contact person',
-                  required: true),
-            ],
-            if (driver.isNotEmpty) ...[
-              field(entries['licenceNumber']!, 'Licence number',
-                  required: true),
-              field(
-                  entries['licenceExpiryDate']!, 'Licence expiry (YYYY-MM-DD)',
-                  required: true),
-              OutlinedButton(
-                  onPressed: busy ? null : pick,
-                  child: Text(
-                      image == null ? 'Replace licence image' : image!.name)),
-            ],
-            FilledButton(
-                onPressed: busy ? null : save,
-                child: Text(busy ? 'Saving…' : 'Save profile')),
-          ])));
 }

@@ -26,14 +26,17 @@ public interface TripRepository extends Repository<Trip, UUID> {
     @Query("""
             select t from Trip t where (:customer is null or t.booking.customer.accountId=:customer)
               and (:driver is null or t.assignment.driver.accountId=:driver)
-              and (:status is null or t.status=:status) and lower(t.booking.reference) like :reference escape '!'
+              and (:status is null or t.status=:status)
+              and (:bookingId is null or t.booking.id=:bookingId)
+              and (lower(t.booking.reference) like :reference escape '!'
+                   or lower(t.booking.legacyReference) like :reference escape '!')
               and (cast(:from as Instant) is null or t.booking.pickupAt>=:from)
               and (cast(:until as Instant) is null or t.booking.pickupAt<:until)
               and (cast(:scopeFrom as Instant) is null or t.booking.pickupAt>=:scopeFrom)
               and (cast(:scopeUntil as Instant) is null or t.booking.pickupAt<:scopeUntil)
               and (:active=false or t.status<>'COMPLETED') and (:completed=false or t.status='COMPLETED')
             """)
-    Page<Trip> search(UUID customer, UUID driver, Trip.Status status, String reference, Instant from, Instant until,
+    Page<Trip> search(UUID customer, UUID driver, Trip.Status status, String reference, UUID bookingId, Instant from, Instant until,
                       Instant scopeFrom, Instant scopeUntil, boolean active, boolean completed, Pageable pageable);
     Optional<Trip> findByBookingId(UUID bookingId);
 

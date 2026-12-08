@@ -31,7 +31,10 @@ public interface BusinessDocumentRepository extends Repository<Booking, UUID> {
         FROM documents d JOIN booking b ON b.id=d."bookingId"
         WHERE (CAST(:customer AS uuid) IS NULL OR b.customer_id=:customer)
           AND (CAST(:type AS text) IS NULL OR d.type=:type)
-          AND lower(b.reference) LIKE :reference ESCAPE '!'
+          AND (CAST(:bookingId AS uuid) IS NULL OR b.id=:bookingId)
+          AND (lower(b.reference) LIKE :reference ESCAPE '!'
+               OR lower(b.legacy_reference) LIKE :reference ESCAPE '!')
+          AND lower(d.reference) LIKE :documentReference ESCAPE '!'
           AND (CAST(:fromDate AS timestamptz) IS NULL OR d."documentAt">=:fromDate)
           AND (CAST(:untilDate AS timestamptz) IS NULL OR d."documentAt"<:untilDate)
         """;
@@ -41,8 +44,8 @@ public interface BusinessDocumentRepository extends Repository<Booking, UUID> {
             """ + FILTER + """
             ORDER BY d."documentAt" DESC NULLS LAST, d.type, d.id
             """, countQuery = DOCUMENTS + "SELECT count(*) " + FILTER, nativeQuery = true)
-    Page<Row> search(UUID customer, boolean customerView, String type, String reference, Instant fromDate,
-                     Instant untilDate, Instant now, Pageable pageable);
+    Page<Row> search(UUID customer, boolean customerView, String type, String reference, String documentReference, UUID bookingId,
+                     Instant fromDate, Instant untilDate, Instant now, Pageable pageable);
 
     interface Row {
         String getType();

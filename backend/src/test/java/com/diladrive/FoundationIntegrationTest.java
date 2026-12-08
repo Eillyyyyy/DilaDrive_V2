@@ -82,7 +82,7 @@ class FoundationIntegrationTest {
 
     @Test
     void flywayAndHibernateValidateTheApprovedSchemaAndReadPricing() {
-        assertEquals(List.of("1", "2"), db.queryForList(
+        assertEquals(List.of("1", "2", "3"), db.queryForList(
                 "SELECT version FROM flyway_schema_history WHERE success ORDER BY installed_rank", String.class));
         assertEquals(14, entities.getMetamodel().getEntities().size());
         assertEquals(14, db.queryForObject("""
@@ -109,11 +109,16 @@ class FoundationIntegrationTest {
     void deniesMissingInvalidAndInactiveBearerCredentials() throws Exception {
         mvc.perform(get("/test/foundation/" + customer)).andExpect(status().isUnauthorized())
                 .andExpect(header().string("WWW-Authenticate", "Bearer"))
-                .andExpect(jsonPath("$.status").value(401));
+                .andExpect(jsonPath("$.detail").value("Sign in to continue."));
         mvc.perform(get("/test/foundation/" + customer).header("Authorization", "Bearer invalid"))
-                .andExpect(status().isUnauthorized());
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.detail").value("Your session has expired or is no longer valid. Sign in again."));
         mvc.perform(get("/test/foundation/" + other).header("Authorization", bearer(other)))
                 .andExpect(status().isUnauthorized());
+        mvc.perform(get("/test/foundation/" + customer)
+                        .header("Authorization", bearer(customer, Instant.now().minusSeconds(300))))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.detail").value("Your session has expired or is no longer valid. Sign in again."));
     }
 
     @Test
@@ -122,7 +127,8 @@ class FoundationIntegrationTest {
                 .andExpect(status().isOk()).andExpect(jsonPath("$.id").value(customer.toString()))
                 .andExpect(cookie().doesNotExist("JSESSIONID"));
         mvc.perform(get("/test/foundation/" + other).header("Authorization", bearer(customer)))
-                .andExpect(status().isForbidden()).andExpect(jsonPath("$.status").value(403));
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.detail").value("You do not have access to this action."));
         UUID superAdmin = db.queryForObject("SELECT id FROM account WHERE role = 'SUPER_ADMIN'", UUID.class);
         mvc.perform(get("/test/foundation/" + other).header("Authorization", bearer(superAdmin)))
                 .andExpect(status().isOk());
@@ -148,9 +154,13 @@ class FoundationIntegrationTest {
     }
 
     private static String bearer(UUID id) {
+        return bearer(id, Instant.now().plusSeconds(300));
+    }
+
+    private static String bearer(UUID id, Instant expiration) {
         // An untrusted claim must never grant authority.
         return "Bearer " + Jwts.builder().issuer(ISSUER).audience().add(AUDIENCE).and().subject(id.toString())
-                .claim("role", "SUPER_ADMIN").expiration(Date.from(Instant.now().plusSeconds(300)))
+                .claim("role", "SUPER_ADMIN").expiration(Date.from(expiration))
                 .signWith(KEY).compact();
     }
 

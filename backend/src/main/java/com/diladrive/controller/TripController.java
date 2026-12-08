@@ -27,9 +27,10 @@ class TripController {
     TripView.Page list(@AuthenticationPrincipal UUID actor, @RequestParam(required=false) Trip.Status status,
                        @RequestParam(required=false) TripView.Scope scope, @RequestParam(required=false) LocalDate from,
                        @RequestParam(required=false) LocalDate to, @RequestParam(required=false) String reference,
+                       @RequestParam(required=false) UUID bookingId,
                        @RequestParam(defaultValue="0") @Min(0) int page,
                        @RequestParam(defaultValue="20") @Min(1) @Max(100) int size) {
-        return trips.list(actor,status,scope,from,to,reference,page,size);
+        return trips.list(actor,status,scope,from,to,reference,bookingId,page,size);
     }
 
     @GetMapping("/{id}")

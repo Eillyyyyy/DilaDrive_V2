@@ -1,23 +1,36 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:typed_data';
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:http_parser/http_parser.dart';
 import '../config/environment.dart';
 import '../models/api_models.dart';
 
 class ApiClient {
-  ApiClient({http.Client? client, String base = Environment.apiBase})
+  ApiClient({http.Client? client, String? base})
       : _client = client ?? http.Client(),
-        _base = Uri.parse(base);
+        _base = Uri.tryParse(base ?? Environment.apiBase ?? '');
   final http.Client _client;
-  final Uri _base;
+  final Uri? _base;
   String? token;
   void Function()? onExpired;
 
-  Uri uri(String path, [Map<String, String>? query]) => _base.replace(
-      path: '${_base.path.replaceFirst(RegExp(r'/$'), '')}$path',
-      queryParameters: query);
+  Uri uri(String path, [Map<String, String>? query]) {
+    final base = _base;
+    if (base == null ||
+        base.host.isEmpty ||
+        base.userInfo.isNotEmpty ||
+        base.hasQuery ||
+        base.hasFragment ||
+        !(base.scheme == 'https' || (kDebugMode && base.scheme == 'http'))) {
+      throw const ApiFailure(0,
+          'Configure a valid API_BASE_URL. HTTPS is required outside debug builds.');
+    }
+    return base.replace(
+        path: '${base.path.replaceFirst(RegExp(r'/$'), '')}$path',
+        queryParameters: query);
+  }
+
   Map<String, String> get headers => {
         if (token != null) 'Authorization': 'Bearer $token',
       };
@@ -70,24 +83,35 @@ class ApiClient {
         : jsonDecode(utf8.decode(response.bodyBytes));
   }
 
-  Future<Uint8List> bytes(String path, {bool download = false}) async {
+  Future<Uint8List> bytes(String path,
+      {bool download = false, String? contentType}) async {
     final requestHeaders = headers;
     final response = await _check(
         _client.get(uri(path, download ? {'download': 'true'} : null),
             headers: requestHeaders),
         authorization: requestHeaders['Authorization']);
+    if (contentType != null &&
+        response.headers['content-type']
+                ?.split(';')
+                .first
+                .trim()
+                .toLowerCase() !=
+            contentType) {
+      throw const ApiFailure(0, 'The server did not send a PDF.');
+    }
     return response.bodyBytes;
   }
 
-  Future<Json> image(String method, String path, String part, String file,
-      {String? jsonPart,
+  Future<Json> image(String method, String path, String part, Uint8List bytes,
+      {required String extension,
+      String? jsonPart,
       Json? metadata,
       void Function(double)? progress}) async {
     final request = _ProgressRequest(method, uri(path), progress);
     request.headers.addAll(headers);
-    request.files.add(await http.MultipartFile.fromPath(part, file,
-        contentType: MediaType(
-            'image', file.toLowerCase().endsWith('.png') ? 'png' : 'jpeg')));
+    request.files.add(http.MultipartFile.fromBytes(part, bytes,
+        filename: 'image.$extension',
+        contentType: MediaType('image', extension == 'png' ? 'png' : 'jpeg')));
     if (jsonPart != null) {
       request.files.add(http.MultipartFile.fromString(
           jsonPart, jsonEncode(metadata),

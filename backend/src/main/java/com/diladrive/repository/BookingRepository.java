@@ -24,7 +24,8 @@ public interface BookingRepository extends Repository<Booking, UUID> {
     @EntityGraph(attributePaths = {"customer.account", "category"})
     @Query("""
             select b from Booking b where (:customer is null or b.customer.accountId = :customer)
-                and (:status is null or b.status = :status) and lower(b.reference) like :search escape '!'
+                and (:status is null or b.status = :status)
+                and (lower(b.reference) like :search escape '!' or lower(b.legacyReference) like :search escape '!')
                 and (cast(:from as Instant) is null or b.pickupAt >= :from)
                 and (cast(:until as Instant) is null or b.pickupAt < :until)
             """)

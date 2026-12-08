@@ -119,7 +119,7 @@ public class AssignmentService {
         var trip = trips.saveAndFlush(new Trip(booking, confirmed));
         notifications.send(customer.getAccount(), booking, "BOOKING_APPROVED", "Booking approved");
         notifications.sendTrip(confirmed.getDriver().getAccount(), booking, trip.getId(), "DRIVER_ASSIGNED", "Trip assigned");
-        return mapper.view(booking, confirmed);
+        return mapper.view(booking, confirmed, true);
     }
 
     private void checkDocuments(Booking booking, Customer customer) {
@@ -192,7 +192,7 @@ public class AssignmentService {
         notifications.send(booking.getCustomer().getAccount(), booking, "TRIP_REASSIGNED", "Trip reassigned");
         notifications.sendTrip(current.getDriver().getAccount(), booking, trip.getId(), "DRIVER_REMOVED", "Trip assignment removed");
         notifications.sendTrip(replacement.getDriver().getAccount(), booking, trip.getId(), "DRIVER_ASSIGNED", "Replacement trip assigned");
-        return new AssignmentView.Reassigned(current.getId(), replacement.getId(), trip.getId(), mapper.view(booking, replacement));
+        return new AssignmentView.Reassigned(current.getId(), replacement.getId(), trip.getId(), mapper.view(booking, replacement, true));
     }
 
     private static void requireAssignedBooking(Booking booking) {

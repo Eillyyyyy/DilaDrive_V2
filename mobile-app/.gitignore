@@ -46,3 +46,7 @@ app.*.map.json
 
 # Widget Preview related
 .widget_preview/
+
+# Firebase client configuration: kept local, see docs/PHASE_11_FINAL_SYSTEM_ACCEPTANCE_REPORT.md (Phase 11B.4)
+/android/app/google-services.json
+/.env.android.json

@@ -1,76 +1,171 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import '../../controllers/push_controller.dart';
 import '../../controllers/session_controller.dart';
 import '../../models/api_models.dart';
+import '../../models/push_notice.dart';
 import '../../routes/destinations.dart';
 import '../../widgets/common.dart';
+import '../../widgets/dd.dart';
 import '../customer/booking_form.dart';
 import '../customer/bookings.dart';
+import '../customer/customer_home.dart';
 import '../customer/documents.dart';
 import '../driver/driver_trips.dart';
+import '../driver/driver_profile.dart';
 import 'notifications.dart';
 import 'profile.dart';
-import 'trips.dart';
 
 class MobileShell extends StatefulWidget {
-  const MobileShell(this.session, {super.key});
+  const MobileShell(this.session, {this.push, super.key});
   final SessionController session;
+  final PushController? push;
+
   @override
   State<MobileShell> createState() => _MobileShellState();
 }
 
 class _MobileShellState extends State<MobileShell> with WidgetsBindingObserver {
+  // Both roles have five tabs: Notifications is tab 3 and Profile tab 4.
+  static const inboxTab = 3;
+  static const profileTab = 4;
+
   int index = 0;
   int unread = 0;
   int homeVersion = 0;
+  int driverVersion = 0;
   bool openingBooking = false;
+  int inboxVersion = 0;
+  int pushSeen = 0;
+  bool deniedNoticeShown = false;
+  bool get corporate => customerProfile['type'] == 'CORPORATE';
   bool get customer => widget.session.session?.customer == true;
   Json get customerProfile => object(widget.session.profile['customer']);
-  bool get corporate => customerProfile['type'] == 'CORPORATE';
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    unawaited(refresh());
+    unawaited(badge());
+    pushSeen = widget.push?.inboxVersion ?? 0;
+    widget.push?.addListener(onPush);
+    // A tap that launched the app is waiting once the shell exists.
+    WidgetsBinding.instance.addPostFrameCallback((_) => onPush());
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    widget.push?.removeListener(onPush);
     super.dispose();
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) {
-      unawaited(refresh(reloadHome: true));
-    }
+    if (state != AppLifecycleState.resumed) return;
+    if (!customer) setState(() => driverVersion++);
+    unawaited(refresh());
   }
 
-  Future<void> refresh({bool reloadHome = false}) async {
+  Future<void> refresh() async {
     try {
       await widget.session.refresh();
-    } catch (_) {}
-    await badge();
-    if (mounted && reloadHome) setState(() => homeVersion++);
+      await badge();
+    } catch (error) {
+      if (mounted && widget.session.session != null) notify(context, error);
+    }
   }
 
   Future<void> badge() async {
     try {
       final value = await widget.session.repository.unread();
       if (mounted) setState(() => unread = value);
-    } catch (_) {}
+    } catch (_) {
+      // The inbox displays retryable notification errors.
+    }
   }
 
-  Future<void> inbox() async {
-    await Navigator.push(
+  void onPush() {
+    final push = widget.push;
+    if (push == null || !mounted) return;
+    if (push.inboxVersion != pushSeen) {
+      // A message arrived in the foreground: refresh the badge, inbox and driver lists.
+      pushSeen = push.inboxVersion;
+      unawaited(badge());
+      setState(() {
+        inboxVersion++;
+        if (!customer) driverVersion++;
+      });
+    }
+    if (push.permissionDenied && !deniedNoticeShown) {
+      deniedNoticeShown = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          notify(context,
+              'Notifications are turned off. Updates still appear in your Notifications inbox.');
+        }
+      });
+      WidgetsBinding.instance.ensureVisualUpdate();
+    }
+    final notice = push.takeTap();
+    if (notice != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => openNotice(notice));
+      WidgetsBinding.instance.ensureVisualUpdate();
+    }
+  }
+
+  /// Opens the record behind a tapped push for the signed-in account.
+  Future<void> openNotice(PushNotice notice) async {
+    final repo = widget.session.repository;
+    try {
+      await repo.read(notice.notificationId);
+    } catch (_) {
+      // Opening the record still proceeds; the inbox shows it as unread.
+    }
+    unawaited(badge());
+    if (!mounted || widget.session.session == null) return;
+    if (notice.type == 'ACCOUNT_VERIFICATION') {
+      select(profileTab);
+      return;
+    }
+    // A removed Driver can no longer open the trip, so it goes to the inbox.
+    final destination = notice.type == 'DRIVER_REMOVED'
+        ? null
+        : notificationDestination(notice.targetRoute, repo,
+            customer: customer, corporate: corporate);
+    if (destination == null) {
+      await inbox();
+      return;
+    }
+    await Navigator.push<void>(
+        context, MaterialPageRoute(builder: (_) => destination));
+    if (mounted) {
+      setState(() {
+        homeVersion++;
+        driverVersion++;
+      });
+    }
+  }
+
+  Future<void> inbox() async => select(inboxTab);
+
+  Notifications notificationInbox() => Notifications(widget.session.repository,
+      key: ValueKey('inbox-$inboxVersion'),
+      customer: customer,
+      corporate: corporate,
+      onVerification: () => select(profileTab),
+      onBack: () => select(0),
+      embedded: true,
+      onRead: badge);
+
+  void openUnavailable(String title, String message) {
+    Navigator.push<void>(
         context,
-        MaterialPageRoute<void>(
-            builder: (_) => Notifications(widget.session.repository,
-                customer: customer,
-                corporate: corporate,
-                onRead: () => unawaited(badge()))));
-    if (mounted) unawaited(badge());
+        MaterialPageRoute(
+            builder: (_) => Scaffold(
+                  appBar: DdHeader(title),
+                  body: DdBody([DdAlert(message, icon: DdIconData.info)]),
+                )));
   }
 
   Future<void> book() async {
@@ -79,130 +174,100 @@ class _MobileShellState extends State<MobileShell> with WidgetsBindingObserver {
     try {
       await widget.session.refresh();
       if (!mounted || widget.session.session == null) return;
-      if (customerProfile['verificationStatus'] != 'VERIFIED') {
-        await showDialog<void>(
-            context: context,
-            builder: (ctx) => AlertDialog(
-                  title: const Text('Verification required'),
-                  content: Text(text(customerProfile['rejectionReason'],
-                      'You can book after an administrator verifies your account.')),
-                  actions: [
-                    TextButton(
-                        onPressed: () => Navigator.pop(ctx),
-                        child: const Text('OK'))
-                  ],
-                ));
+      if (customerProfile['verificationStatus'] == 'VERIFIED') {
+        final changed = await Navigator.push<bool>(
+            context,
+            MaterialPageRoute(
+                builder: (_) => BookingForm(widget.session.repository,
+                    corporate: corporate)));
+        if (mounted && changed == true) setState(() => homeVersion++);
         return;
       }
-      final submitted = await Navigator.push<bool>(
-          context,
-          MaterialPageRoute(
-              builder: (_) => BookingForm(widget.session.repository,
-                  corporate: corporate)));
-      if (mounted && submitted == true) {
-        setState(() {
-          index = 1;
-          homeVersion++;
-        });
-      }
-    } catch (e) {
-      if (mounted) notify(context, e);
+      openUnavailable(
+          'Create Booking',
+          switch (customerProfile['verificationStatus']) {
+            'REJECTED' => text(customerProfile['rejectionReason'],
+                'Your account verification was rejected.'),
+            _ =>
+              'An administrator must verify your account before you can book.',
+          });
+    } catch (error) {
+      if (mounted && widget.session.session != null) notify(context, error);
     } finally {
       openingBooking = false;
     }
   }
 
-  void select(int selected) {
-    if (customer && selected == 2) {
+  void select(int value) {
+    if (customer && value == 2) {
       unawaited(book());
       return;
     }
-    setState(() => index = selected);
+    setState(() => index = value);
     unawaited(refresh());
   }
 
-  void documents() => Navigator.push(
-      context,
-      MaterialPageRoute<void>(
-          builder: (_) => Documents(widget.session.repository)));
+  Widget page() {
+    final repo = widget.session.repository;
+    final name =
+        text(object(widget.session.profile['account'])['fullName'], 'Driver');
+    if (customer) {
+      return switch (index) {
+        0 => CustomerHome(widget.session,
+            key: ValueKey(homeVersion),
+            onBook: book,
+            corporate: corporate,
+            unread: unread,
+            onNotifications: inbox,
+            onBookings: () => select(1)),
+        1 => Bookings(repo, corporate: corporate),
+        inboxTab => notificationInbox(),
+        _ => Profile(widget.session,
+            notifications: inbox,
+            unread: unread,
+            documents: () => Navigator.push<void>(
+                context,
+                MaterialPageRoute(
+                    builder: (_) => Documents(repo, corporate: corporate)))),
+      };
+    }
+    return switch (index) {
+      0 => DriverHome(repo,
+          key: ValueKey(driverVersion),
+          name: name,
+          unread: unread,
+          onNotifications: inbox),
+      1 => DriverTrips(repo, key: ValueKey(driverVersion)),
+      2 => DriverTrips(repo, key: ValueKey(driverVersion), history: true),
+      inboxTab => notificationInbox(),
+      _ => DriverProfile(widget.session),
+    };
+  }
+
   @override
   Widget build(BuildContext context) {
-    final repo = widget.session.repository;
-    final titles = customer
-        ? ['Home', 'Bookings', 'Create booking', 'Profile']
-        : ['Home', 'Trips', 'History', 'Profile'];
+    final dot = unread > 0;
     return Scaffold(
-        appBar: AppBar(
-            title: Text(index == 0 ? 'DilaDrive' : titles[index]),
-            actions: [
-              if (index == 0)
-                IconButton(
-                    onPressed: inbox,
-                    tooltip: unread == 0
-                        ? 'Notifications'
-                        : 'Notifications, $unread unread',
-                    icon: Badge(
-                        isLabelVisible: unread > 0,
-                        label: Text('$unread'),
-                        child: const Icon(Icons.notifications_outlined))),
-            ]),
-        body: KeyedSubtree(
-            key: ValueKey(index),
-            child: switch (index) {
-              0 when customer => RemoteView<ApiPage>(
-                  key: ValueKey(homeVersion),
-                  load: () => repo.page('/bookings',
-                      {'from': dateOnly(malaysiaNow()), 'size': '10'}),
-                  builder: (context, data, reload) {
-                    final items = data.items
-                        .where((booking) => isUpcoming(booking, DateTime.now()))
-                        .take(3);
-                    final account = object(widget.session.profile['account']);
-                    return Content([
-                      section(context,
-                          'Hello, ${text(account['fullName'], 'there')}'),
-                      StatusBadge(customerProfile['verificationStatus']),
-                      FilledButton.icon(
-                          onPressed: book,
-                          icon: const Icon(Icons.add),
-                          label: const Text('Create a booking')),
-                      section(context, 'Upcoming bookings'),
-                      if (items.isEmpty) const Text('No upcoming bookings.'),
-                      for (final booking in items)
-                        BookingTile(booking, onTap: () async {
-                          await Navigator.push(
-                              context,
-                              MaterialPageRoute<void>(
-                                  builder: (_) => BookingDetail(
-                                      repo, booking['id'] as String,
-                                      corporate: corporate)));
-                          if (context.mounted) reload();
-                        }),
-                    ]);
-                  }),
-              0 => TripList(repo, 'TODAY',
-                  key: ValueKey(homeVersion), heading: 'Today’s trips'),
-              1 when customer => Bookings(repo, corporate: corporate),
-              1 => DriverTrips(repo),
-              2 => TripList(repo, 'COMPLETED'),
-              _ => Profile(widget.session,
-                  notifications: inbox, documents: customer ? documents : null),
-            }),
-        bottomNavigationBar: NavigationBar(
-            selectedIndex: index,
-            onDestinationSelected: select,
-            destinations: [
-              const NavigationDestination(
-                  icon: Icon(Icons.home_outlined), label: 'Home'),
-              NavigationDestination(
-                  icon: const Icon(Icons.route_outlined),
-                  label: customer ? 'Bookings' : 'Trips'),
-              NavigationDestination(
-                  icon:
-                      Icon(customer ? Icons.add_circle_outline : Icons.history),
-                  label: customer ? 'Create Booking' : 'History'),
-              const NavigationDestination(
-                  icon: Icon(Icons.person_outline), label: 'Profile'),
-            ]));
+      body: KeyedSubtree(key: ValueKey(index), child: page()),
+      bottomNavigationBar: DdTabBar(
+        selected: index,
+        onSelected: select,
+        tabs: customer
+            ? [
+                const DdTab('Home', DdIconData.home),
+                const DdTab('Bookings', DdIconData.list),
+                const DdTab('Book', DdIconData.plus, create: true),
+                DdTab('Notifications', DdIconData.bell, dot: dot),
+                const DdTab('Profile', DdIconData.user),
+              ]
+            : [
+                const DdTab('Home', DdIconData.home),
+                const DdTab('Trips', DdIconData.trips),
+                const DdTab('History', DdIconData.clock),
+                DdTab('Notifications', DdIconData.bell, dot: dot),
+                const DdTab('Profile', DdIconData.user),
+              ],
+      ),
+    );
   }
 }

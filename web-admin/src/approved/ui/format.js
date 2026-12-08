@@ -1,0 +1,24 @@
+import { TZ_OFFSET, HOUR, MIN } from '../domain/constants.js';
+import { placeById } from '../services/queries.js';
+const D = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+export const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+export const local = (ts) => new Date(ts + TZ_OFFSET);
+const p2 = (n) => String(n).padStart(2, '0');
+export const time = (ts) => `${p2(local(ts).getUTCHours())}:${p2(local(ts).getUTCMinutes())}`;
+export const date = (ts) => { if (!ts || !Number.isFinite(ts)) return "—"; const d = local(ts); return `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()].slice(0, 3)} ${d.getUTCFullYear()}`; };
+export const dayDate = (ts) => `${D[local(ts).getUTCDay()]}, ${date(ts)}`;
+export const dateTime = (ts) => !ts || !Number.isFinite(ts) ? "—" : `${date(ts)}, ${time(ts)}`;
+export const money = (n) => n == null ? "—" : `RM ${Number(n).toLocaleString('en-MY', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+export const km = (n) => `${Number(n).toFixed(2)} km`;
+export const dateInput = (ts) => (ts ? local(ts).toISOString().slice(0, 10) : '');
+export const fromDateInput = (v) => (v ? Date.parse(`${v}T00:00:00Z`) - TZ_OFFSET : 0);
+export const SLOTS = Array.from({ length: 48 }, (_, i) => ({ minutes: i * 30, label: `${p2(Math.floor(i / 2))}:${i % 2 ? '30' : '00'}` }));
+export const slotTime = (day, minutes) => fromDateInput(day) + minutes * MIN;
+export const ago = (ts, now) => { const d = now - ts; return d < MIN ? 'Just now' : d < HOUR ? `${Math.floor(d / MIN)} min ago` : d < 24 * HOUR ? `${Math.floor(d / HOUR)} h ago` : dateTime(ts); };
+export const duration = (mins) => (Math.abs(mins) >= 1440 ? `${Math.floor(mins / 1440)} d ${Math.floor((mins % 1440) / 60)} h` : Math.abs(mins) >= 60 ? `${Math.floor(mins / 60)} h ${mins % 60} min` : `${mins} min`);
+export const customerName = (c) => (c?.company ? c.company.name : c?.name) || 'Unknown';
+export const route = (b) => `${placeById(b.pickupId).name} → ${placeById(b.dropoffId).name}`;
+export const luggageText = (l) => ['large', 'medium', 'small'].filter((k) => l?.[k] > 0).map((k) => `${l[k]} ${k}`).join(', ') || 'None';
+
+export const dmy = (ts) => { const d = local(ts); return `${d.getUTCDate()}/${d.getUTCMonth() + 1}/${d.getUTCFullYear()}`; };
+export const clock12 = (ts) => { const d = local(ts), h = d.getUTCHours(), m = d.getUTCMinutes(), h12 = h % 12 || 12; return `${h12}${m ? ':' + p2(m) : ''}${h < 12 ? 'am' : 'pm'}`; };

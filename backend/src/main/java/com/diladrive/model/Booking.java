@@ -13,14 +13,15 @@ import jakarta.persistence.JoinColumn;
 import jakarta.persistence.ManyToOne;
 import jakarta.persistence.Table;
 
-import org.hibernate.annotations.CreationTimestamp;
-import org.hibernate.annotations.SourceType;
 
 @Entity
 @Table(name = "booking")
 public class Booking extends UuidEntity {
     @Column(name = "reference", nullable = false, unique = true, columnDefinition = "text")
     private String reference;
+
+    @Column(name = "legacy_reference", unique = true, columnDefinition = "text")
+    private String legacyReference;
 
     @ManyToOne(fetch = FetchType.LAZY, optional = false)
     @JoinColumn(name = "customer_id", nullable = false)
@@ -110,16 +111,18 @@ public class Booking extends UuidEntity {
     @Column(name = "rejection_reason", columnDefinition = "text")
     private String rejectionReason;
 
-    @CreationTimestamp(source = SourceType.DB)
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
+
+    public Instant getCreatedAt() { return createdAt; }
 
     protected Booking() {
     }
 
-    public Booking(String reference, Customer customer) {
+    public Booking(String reference, Customer customer, Instant createdAt) {
         this.reference = reference;
         this.customer = customer;
+        this.createdAt = createdAt;
         this.status = Status.PENDING;
     }
 
@@ -191,6 +194,7 @@ public class Booking extends UuidEntity {
                           boolean poRequired) {}
 
     public String getReference() { return reference; }
+    public String getLegacyReference() { return legacyReference; }
     public Customer getCustomer() { return customer; }
     public VehicleCategory getCategory() { return category; }
     public String getPickupAddress() { return pickupAddress; }

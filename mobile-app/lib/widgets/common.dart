@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import '../models/api_models.dart';
 import '../theme/app_theme.dart';
@@ -84,24 +86,47 @@ class ErrorState extends StatelessWidget {
 }
 
 class RemoteView<T> extends StatefulWidget {
-  const RemoteView({super.key, required this.load, required this.builder});
+  const RemoteView(
+      {super.key,
+      required this.load,
+      required this.builder,
+      this.loading,
+      this.error});
   final Future<T> Function() load;
   final Widget Function(BuildContext, T, VoidCallback) builder;
+
+  /// Optional redesigned loading and error states; the defaults stay as before.
+  final Widget? loading;
+  final Widget Function(Object error, VoidCallback retry)? error;
   @override
   State<RemoteView<T>> createState() => _RemoteViewState<T>();
 }
 
 class _RemoteViewState<T> extends State<RemoteView<T>> {
   late Future<T> future = widget.load();
-  void reload() => setState(() => future = widget.load());
+  void reload() {
+    if (!mounted) return;
+    final next = Future<T>.sync(widget.load);
+    // A fast failure can arrive before FutureBuilder subscribes in the next frame.
+    unawaited(
+        next.then<void>((_) {}, onError: (Object error, StackTrace stack) {}));
+    setState(() {
+      future = next;
+    });
+  }
+
   @override
   Widget build(BuildContext context) => FutureBuilder<T>(
       future: future,
       builder: (context, state) {
         if (state.connectionState != ConnectionState.done) {
-          return const Center(child: CircularProgressIndicator());
+          return widget.loading ??
+              const Center(child: CircularProgressIndicator());
         }
-        if (state.hasError) return ErrorState(state.error!, reload);
+        if (state.hasError) {
+          return widget.error?.call(state.error!, reload) ??
+              ErrorState(state.error!, reload);
+        }
         return widget.builder(context, state.requireData, reload);
       });
 }

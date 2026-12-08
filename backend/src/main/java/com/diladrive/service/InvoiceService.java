@@ -28,10 +28,11 @@ public class InvoiceService {
     private final DocumentMapper mapper;
     private final BookingNotifications notifications;
     private final Clock clock;
+    private final ReferenceNumbers references;
 
     public InvoiceService(ActiveAccountService accounts, AccountRepository accountRows, BookingRepository bookings,
                           TripRepository trips, InvoiceRepository invoices, DocumentMapper mapper,
-                          BookingNotifications notifications, Clock clock) {
+                          BookingNotifications notifications, Clock clock, ReferenceNumbers references) {
         this.accounts = accounts;
         this.accountRows = accountRows;
         this.bookings = bookings;
@@ -40,6 +41,7 @@ public class InvoiceService {
         this.mapper = mapper;
         this.notifications = notifications;
         this.clock = clock;
+        this.references = references;
     }
 
     @Transactional
@@ -54,9 +56,10 @@ public class InvoiceService {
         }
         if (trips.hasInvoice(tripId)) throw new ServiceProblem(CONFLICT, "The trip already has an invoice");
         var admin = accountRows.findById(actor).orElseThrow(InvoiceService::missing);
-        var invoice = invoices.saveAndFlush(new Invoice(trip, "INV-" + UUID.randomUUID(), admin, now,
+        var invoice = invoices.saveAndFlush(new Invoice(trip, references.next(ReferenceNumbers.Type.INV, now), admin, now,
                 mapper.invoiceSnapshot(trip, admin)));
-        notifications.send(booking.getCustomer().getAccount(), booking, "INVOICE_GENERATED", "Invoice issued");
+        notifications.send(booking.getCustomer().getAccount(), booking, "INVOICE_GENERATED", "Invoice issued",
+                invoice.getNumber());
         return mapper.invoice(invoice);
     }
 

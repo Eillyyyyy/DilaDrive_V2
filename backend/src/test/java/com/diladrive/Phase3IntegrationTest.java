@@ -75,9 +75,13 @@ class Phase3IntegrationTest {
     void loginRejectsWrongPasswordAndInactiveAccounts() throws Exception {
         var inactive = fixture("DRIVER", "INACTIVE");
         var active = fixture("DRIVER", "ACTIVE");
-        loginRequest(inactive + "@example.test", PASSWORD).andExpect(status().isUnauthorized());
-        loginRequest(active + "@example.test", UUID.randomUUID().toString()).andExpect(status().isUnauthorized());
-        loginRequest(UUID.randomUUID() + "@example.test", PASSWORD).andExpect(status().isUnauthorized());
+        String message = "Unable to sign in. Check your email and password. If you still cannot sign in, contact your administrator.";
+        loginRequest(inactive + "@example.test", PASSWORD).andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.detail").value(message));
+        loginRequest(active + "@example.test", UUID.randomUUID().toString()).andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.detail").value(message));
+        loginRequest(UUID.randomUUID() + "@example.test", PASSWORD).andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.detail").value(message));
     }
 
     @Test

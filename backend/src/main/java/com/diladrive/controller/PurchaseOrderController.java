@@ -34,6 +34,6 @@ class PurchaseOrderController {
     @GetMapping("/{id}/pdf")
     ResponseEntity<byte[]> pdf(@AuthenticationPrincipal UUID actor, @PathVariable UUID id,
                               @RequestParam(defaultValue = "false") boolean download) {
-        return PrivatePdfResponse.build(orders.download(actor, id), "purchase-order-" + id, download);
+        return PrivatePdfResponse.build(orders.download(actor, id), download);
     }
 }

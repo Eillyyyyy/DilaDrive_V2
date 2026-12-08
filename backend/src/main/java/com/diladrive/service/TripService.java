@@ -65,7 +65,7 @@ public class TripService {
 
     @Transactional(readOnly = true)
     public TripView.Page list(UUID actor, Trip.Status status, TripView.Scope scope, LocalDate from, LocalDate to,
-                              String reference, int page, int size) {
+                              String reference, UUID bookingId, int page, int size) {
         var role = role(actor);
         if (scope != null && role != Role.DRIVER) throw new AccessDeniedException("Driver scope is restricted to drivers");
         if (from != null && to != null && from.isAfter(to)) throw new ServiceProblem(INVALID,"Trip date range is reversed");
@@ -73,7 +73,7 @@ public class TripService {
         LocalDate today = now.atZone(BookingPlan.ZONE).toLocalDate();
         boolean todayScope = scope == TripView.Scope.TODAY;
         var result = trips.search(role == Role.CUSTOMER ? actor : null, role == Role.DRIVER ? actor : null,
-                status, SearchPattern.contains(reference), boundary(from), boundary(to == null ? null : to.plusDays(1)),
+                status, SearchPattern.contains(reference), bookingId, boundary(from), boundary(to == null ? null : to.plusDays(1)),
                 todayScope ? boundary(today) : scope == TripView.Scope.UPCOMING ? now : null,
                 todayScope ? boundary(today.plusDays(1)) : null,
                 scope == TripView.Scope.ACTIVE || scope == TripView.Scope.UPCOMING, scope == TripView.Scope.COMPLETED,

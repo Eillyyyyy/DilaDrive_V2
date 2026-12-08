@@ -1,4 +1,4 @@
-package com.example.diladrive_v2
+package com.diladrive.app
 
 import io.flutter.embedding.android.FlutterActivity
 

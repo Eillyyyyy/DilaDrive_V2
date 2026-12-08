@@ -1,7 +1,6 @@
 package com.diladrive.controller;
 
 import java.time.LocalDate;
-import java.util.Locale;
 import java.util.UUID;
 import com.diladrive.dto.BusinessDocumentView.*;
 import com.diladrive.service.BusinessDocumentService;
@@ -21,10 +20,12 @@ class BusinessDocumentController {
     @GetMapping
     Page list(@AuthenticationPrincipal UUID actor, @RequestParam(required = false) Type type,
               @RequestParam(required = false) @Size(max = 120) String reference,
+              @RequestParam(required = false) @Size(max = 120) String documentReference,
+              @RequestParam(required = false) UUID bookingId,
               @RequestParam(required = false) LocalDate from, @RequestParam(required = false) LocalDate to,
               @RequestParam(defaultValue = "0") @Min(0) int page,
               @RequestParam(defaultValue = "20") @Min(1) @Max(100) int size) {
-        return documents.list(actor, type, reference, from, to, page, size);
+        return documents.list(actor, type, reference, documentReference, bookingId, from, to, page, size);
     }
 
     @GetMapping("/{type}/{id}")
@@ -35,7 +36,6 @@ class BusinessDocumentController {
     @GetMapping("/{type}/{id}/pdf")
     ResponseEntity<byte[]> pdf(@AuthenticationPrincipal UUID actor, @PathVariable Type type, @PathVariable UUID id,
                               @RequestParam(defaultValue = "false") boolean download) {
-        return PrivatePdfResponse.build(documents.pdf(actor, type, id),
-                type.name().toLowerCase(Locale.ROOT) + "-" + id, download);
+        return PrivatePdfResponse.build(documents.pdf(actor, type, id), download);
     }
 }

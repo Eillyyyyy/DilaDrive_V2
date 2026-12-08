@@ -27,10 +27,11 @@ public class ReceiptService {
     private final DocumentMapper mapper;
     private final BookingNotifications notifications;
     private final Clock clock;
+    private final ReferenceNumbers references;
 
     public ReceiptService(ActiveAccountService accounts, AccountRepository accountRows, BookingRepository bookings,
                           InvoiceRepository invoices, ReceiptRepository receipts, DocumentMapper mapper,
-                          BookingNotifications notifications, Clock clock) {
+                          BookingNotifications notifications, Clock clock, ReferenceNumbers references) {
         this.accounts = accounts;
         this.accountRows = accountRows;
         this.bookings = bookings;
@@ -39,6 +40,7 @@ public class ReceiptService {
         this.mapper = mapper;
         this.notifications = notifications;
         this.clock = clock;
+        this.references = references;
     }
 
     @Transactional
@@ -55,9 +57,10 @@ public class ReceiptService {
         if (paidAt.isAfter(now)) throw new ServiceProblem(INVALID, "Payment date cannot be in the future");
         if (now.isBefore(invoice.getIssuedAt())) throw new ServiceProblem(CONFLICT, "Receipt issuance precedes the invoice");
         var admin = accountRows.findById(actor).orElseThrow(ReceiptService::missing);
-        var receipt = receipts.saveAndFlush(new Receipt(invoice, "RCT-" + UUID.randomUUID(),
+        var receipt = receipts.saveAndFlush(new Receipt(invoice, references.next(ReferenceNumbers.Type.RCT, now),
                 input.paymentMethod().strip(), paidAt, input.paymentReference(), admin, now, input.remarks()));
-        notifications.send(booking.getCustomer().getAccount(), booking, "RECEIPT_GENERATED", "Receipt issued");
+        notifications.send(booking.getCustomer().getAccount(), booking, "RECEIPT_GENERATED", "Receipt issued",
+                receipt.getNumber());
         return mapper.receipt(receipt);
     }
 

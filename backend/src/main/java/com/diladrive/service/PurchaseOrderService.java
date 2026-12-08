@@ -1,6 +1,7 @@
 package com.diladrive.service;
 
 import java.time.Clock;
+import com.diladrive.dto.BusinessDocumentView.Pdf;
 import java.time.temporal.ChronoUnit;
 import java.util.UUID;
 import com.diladrive.dto.PurchaseOrderInput;
@@ -79,9 +80,10 @@ public class PurchaseOrderService {
         }
         var admin = accountRows.findById(actor).orElseThrow(PurchaseOrderService::missing);
         String key = files.savePdf(document);
-        var order = orders.saveAndFlush(new PurchaseOrder(booking, approved, input.reference().strip(),
+        var order = orders.saveAndFlush(new PurchaseOrder(booking, approved, input.reference(),
                 input.date(), input.amount(), input.remarks(), key, admin, now));
-        notifications.send(booking.getCustomer().getAccount(), booking, "PURCHASE_ORDER_RECORDED", "Purchase order recorded");
+        notifications.send(booking.getCustomer().getAccount(), booking, "PURCHASE_ORDER_RECORDED",
+                "Purchase order recorded", order.getReference());
         return mapper.purchaseOrder(order);
     }
 
@@ -92,8 +94,9 @@ public class PurchaseOrderService {
     }
 
     @Transactional(readOnly = true)
-    public byte[] download(UUID actor, UUID id) {
-        return files.readPdf(accessible(actor, documentRole(actor), id).getDocumentUrl());
+    public Pdf download(UUID actor, UUID id) {
+        var order = accessible(actor, documentRole(actor), id);
+        return new Pdf(order.getReference(), files.readPdf(order.getDocumentUrl()));
     }
 
     private PurchaseOrder accessible(UUID actor, Role role, UUID id) {

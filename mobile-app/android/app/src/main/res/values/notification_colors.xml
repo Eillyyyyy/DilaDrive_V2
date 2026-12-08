@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- DilaDrive ocean-blue primary, used to tint notification icons. -->
+    <color name="notification_accent">#FF002B41</color>
+</resources>

@@ -2,6 +2,8 @@
 
 This Flutter application uses the same mobile client for Customer and Driver accounts. The backend decides the authenticated role. Administrators use the Admin Web.
 
+The approved Customer and Driver design is the default in this project on `main`. Run the normal Flutter entry point at `lib/main.dart`.
+
 See the [API-to-screen mapping](../docs/MOBILE_API_SCREEN_MAPPING.md) and [implementation report](../docs/MOBILE_IMPLEMENTATION_REPORT.md). The Android runner is included. Use the installed Flutter 3.47.6 toolchain, Java 21 and Android SDK for the verified build commands.
 
 ```powershell
@@ -22,7 +24,8 @@ flutter run --dart-define=API_BASE_URL=http://10.0.2.2:8080/api
 For a USB-connected physical device, use ADB reverse with the loopback-bound local backend.
 
 ```powershell
-adb reverse tcp:8080 tcp:8080
+$adb = Join-Path $env:LOCALAPPDATA 'Android/sdk/platform-tools/adb.exe'
+& $adb reverse tcp:8080 tcp:8080
 flutter run --dart-define=API_BASE_URL=http://127.0.0.1:8080/api
 ```
 
@@ -30,6 +33,21 @@ For a network-accessible backend, pass its reachable hostname, for example `http
 
 ## Maps and dispatch
 
-The route picker accepts a configured `MAP_TILE_URL` template and `MAP_ATTRIBUTION`. Supply an approved tile service and required attribution. Optional `ENABLE_DEVICE_GEOCODING=true` uses the device geocoder for place search. Without those settings, the picker accepts an address and coordinates. Server-side road distance, duration, fare and availability still depend on the backend's approved routing provider. The app displays backend errors when routing is unavailable.
+Set `MAP_TILE_URL` to your approved Geoapify tile template with `{z}`, `{x}`, and `{y}` in the ignored
+`mobile-app/.env.android.json` file. Use a restricted client tile credential because APK build defines
+can be extracted. Set `GEOAPIFY_API_KEY` in the backend launch environment for Customer autocomplete,
+reverse geocoding, routing and road-distance fare estimates. Keep the server key separate from the
+client tile credential. Search and routing require a verified Customer session.
+
+For a USB device, run from `mobile-app`:
+
+```powershell
+$adb = Join-Path $env:LOCALAPPDATA 'Android/sdk/platform-tools/adb.exe'
+& $adb reverse tcp:8080 tcp:8080
+flutter build apk --debug --dart-define-from-file=.env.android.json --dart-define=API_BASE_URL=http://127.0.0.1:8080/api
+if ($LASTEXITCODE -eq 0) { & $adb install -r build/app/outputs/flutter-apk/app-debug.apk }
+```
+
+For an emulator, use `http://10.0.2.2:8080/api` for `API_BASE_URL`.
 
 The notification inbox uses the existing backend. Firebase delivery and device registration require the corresponding backend capabilities and project configuration. PDF preview requires an Android PDF viewer. Download saves the authorized PDF to the application's private documents directory.

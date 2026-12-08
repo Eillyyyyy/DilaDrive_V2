@@ -17,4 +17,6 @@ public final class BusinessDocumentView {
     public record Page(List<Summary> items, int page, int size, long total) {}
 
     public record Detail(Type type, JsonNode document) {}
+
+    public record Pdf(String reference, byte[] bytes) {}
 }

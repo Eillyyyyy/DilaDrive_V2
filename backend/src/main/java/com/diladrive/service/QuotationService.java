@@ -32,10 +32,11 @@ public class QuotationService {
     private final DocumentMapper mapper;
     private final BookingNotifications notifications;
     private final Clock clock;
+    private final ReferenceNumbers references;
 
     public QuotationService(ActiveAccountService accounts, AccountRepository accountRows,
                             BookingRepository bookings, QuotationRepository quotations, DocumentMapper mapper,
-                            BookingNotifications notifications, Clock clock) {
+                            BookingNotifications notifications, Clock clock, ReferenceNumbers references) {
         this.accounts = accounts;
         this.accountRows = accountRows;
         this.bookings = bookings;
@@ -43,20 +44,22 @@ public class QuotationService {
         this.mapper = mapper;
         this.notifications = notifications;
         this.clock = clock;
+        this.references = references;
     }
 
     @Transactional
     public QuotationView draft(UUID actor, UUID bookingId, QuotationInput input) {
         accounts.requireAdmin(actor);
         var booking = lockPending(bookingId);
-        var validity = validity(input, now());
+        var createdAt = now();
+        var validity = validity(input, createdAt);
         var history = quotations.findByBookingIdOrderByRevisionDesc(bookingId);
         if (!history.isEmpty()) {
             var previous = history.getFirst();
             switch (previous.getStatus()) {
                 case DRAFT, APPROVED -> throw new ServiceProblem(CONFLICT, "Booking has a draft or approved quotation");
                 case ISSUED -> {
-                    if (now().isBefore(previous.getValidUntil())) previous.supersede();
+                    if (createdAt.isBefore(previous.getValidUntil())) previous.supersede();
                     else previous.expire();
                     quotations.flush();
                 }
@@ -64,7 +67,9 @@ public class QuotationService {
             }
         }
         int revision = history.isEmpty() ? 1 : history.getFirst().getRevision() + 1;
-        return mapper.quotation(quotations.save(new Quotation(booking, "QUO-" + UUID.randomUUID(),
+        var number = references.quotation(history.isEmpty() ? null : history.getFirst().getNumber(),
+                revision, createdAt);
+        return mapper.quotation(quotations.save(new Quotation(booking, number,
                 revision, validity, input.terms())));
     }
 
@@ -90,7 +95,8 @@ public class QuotationService {
         }
         var admin = accountRows.findById(actor).orElseThrow(QuotationService::missing);
         quotation.issue(admin, now, mapper.snapshot(booking, admin));
-        notifications.send(booking.getCustomer().getAccount(), booking, "QUOTATION_ISSUED", "Quotation issued");
+        notifications.send(booking.getCustomer().getAccount(), booking, "QUOTATION_ISSUED", "Quotation issued",
+                quotation.getNumber());
         return mapper.quotation(quotation);
     }
 
@@ -139,7 +145,7 @@ public class QuotationService {
         }
         quotation.respond(approved, now, approved ? null : reason.strip());
         notifications.admins(booking, approved ? "QUOTATION_APPROVED" : "QUOTATION_REJECTED",
-                approved ? "Quotation approved" : "Quotation rejected");
+                approved ? "Quotation approved" : "Quotation rejected", quotation.getNumber());
         return mapper.quotation(quotation);
     }
 

@@ -6,6 +6,8 @@ import java.util.*;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicReference;
 
+import com.diladrive.service.ReferenceNumbers;
+import com.diladrive.service.ReferenceNumbers.Type;
 import com.diladrive.service.RoutingService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.jsonwebtoken.Jwts;
@@ -41,6 +43,7 @@ class Phase5IntegrationTest {
 
     @Autowired MockMvc mvc;
     @Autowired JdbcTemplate db;
+    @Autowired ReferenceNumbers references;
     @Autowired ObjectMapper json;
     @Autowired org.springframework.transaction.PlatformTransactionManager transactionManager;
     @jakarta.persistence.PersistenceContext jakarta.persistence.EntityManager entityManager;
@@ -59,7 +62,8 @@ class Phase5IntegrationTest {
                 if (from.latitude().compareTo(BigDecimal.valueOf(5)) == 0) {
                     TIME.set(Instant.parse("2035-01-01T03:00:01Z"));
                 }
-                return new RoutingService.Route(new BigDecimal("1.235"), Duration.ofMinutes(45),
+                var distance = from.latitude().compareTo(BigDecimal.valueOf(6)) == 0 ? "50.00" : "1.235";
+                return new RoutingService.Route(new BigDecimal(distance), Duration.ofMinutes(45),
                         from.latitude().compareTo(BigDecimal.valueOf(4)) == 0);
             };
         }
@@ -75,6 +79,7 @@ class Phase5IntegrationTest {
 
     @DynamicPropertySource
     static void properties(DynamicPropertyRegistry registry) {
+        registry.add("GEOAPIFY_API_KEY", () -> "");
         registry.add("diladrive.security.jwt.secret-base64", () -> Base64.getEncoder().encodeToString(KEY.getEncoded()));
         registry.add("diladrive.security.jwt.issuer", () -> "diladrive-v2");
         registry.add("diladrive.security.jwt.audience", () -> "diladrive-v2-api");
@@ -91,6 +96,24 @@ class Phase5IntegrationTest {
                 sedan, sedan, mpv);
         admin = account("ADMIN", "ACTIVE");
         customer = customer("VERIFIED", "ACTIVE");
+    }
+
+    @Test
+    void mapEndpointsRequireAnAuthenticatedVerifiedCustomerAndRejectInvalidCoordinates() throws Exception {
+        String autocomplete = "/api/locations/autocomplete";
+        mvc.perform(get(autocomplete).param("text", "KL Sentral")).andExpect(status().isUnauthorized());
+        UUID driver = account("DRIVER", "ACTIVE");
+        mvc.perform(get(autocomplete).param("text", "KL Sentral").header("Authorization", token(driver)))
+                .andExpect(status().isForbidden());
+        UUID pending = customer("PENDING", "ACTIVE");
+        mvc.perform(get(autocomplete).param("text", "KL Sentral").header("Authorization", token(pending)))
+                .andExpect(status().isConflict());
+        mvc.perform(get(autocomplete).param("text", "KL").header("Authorization", token(customer)))
+                .andExpect(status().isBadRequest());
+        post("/api/locations/reverse", customer, Map.of("latitude", 91, "longitude", 101))
+                .andExpect(status().isBadRequest());
+        mvc.perform(get(autocomplete).param("text", "KL Sentral").header("Authorization", token(customer)))
+                .andExpect(status().isServiceUnavailable()).andExpect(jsonPath("$.detail").value("Map services are not configured"));
     }
 
     @org.junit.jupiter.api.AfterEach
@@ -195,6 +218,48 @@ class Phase5IntegrationTest {
     }
 
     @Test
+    void referenceAllocationHandlesKualaLumpurRolloverAndParallelTransactions() throws Exception {
+        var tx = new org.springframework.transaction.support.TransactionTemplate(transactionManager);
+        var before = Instant.parse("2077-12-31T15:59:59Z");
+        var after = before.plusSeconds(1);
+        tx.executeWithoutResult(status -> {
+            for (var type : Type.values()) {
+                assertEquals(type + "-77-0001", references.next(type, before));
+                assertEquals(type + "-78-0001", references.next(type, after));
+                assertEquals(type + "-77-0002", references.next(type, before));
+            }
+            status.setRollbackOnly();
+        });
+        var parallelYear = Instant.parse("2080-01-01T00:00:00Z");
+        long prior = Boolean.TRUE.equals(db.queryForObject(
+                "SELECT to_regclass('diladrive_ref_bk_2080') IS NOT NULL", Boolean.class))
+                ? db.queryForObject("SELECT last_value FROM diladrive_ref_bk_2080", Long.class) : 0;
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            var simultaneousStart = new java.util.concurrent.CountDownLatch(1);
+            var results = new ArrayList<java.util.concurrent.Future<String>>();
+            for (int i = 0; i < 16; i++) {
+                results.add(pool.submit(() -> {
+                    simultaneousStart.await();
+                    return tx.execute(status -> references.next(Type.BK, parallelYear));
+                }));
+            }
+            simultaneousStart.countDown();
+            var unique = new HashSet<String>();
+            for (var result : results) assertTrue(unique.add(result.get()));
+        }
+        var next = tx.execute(status -> references.next(Type.BK, parallelYear));
+        assertEquals(String.format(Locale.ROOT, "BK-80-%04d", prior + 17), next);
+        // The first allocation after an existing formatted reference reserves the occupied range.
+        availableSedan();
+        UUID booking = create(customer, sedan, "2035-01-01T10:00");
+        tx.executeWithoutResult(status -> {
+            db.update("UPDATE booking SET reference='BK-79-9999' WHERE id=?", booking);
+            assertEquals("BK-79-10000", references.next(Type.BK, Instant.parse("2079-01-01T00:00:00Z")));
+            status.setRollbackOnly();
+        });
+    }
+
+    @Test
     void phase7QuotationDraftIssueAndRevision() throws Exception {
         vehicle(sedan, 4, 5, "ACTIVE", "ACTIVE", "2099-01-01", "2099-01-01");
         UUID booking = create(customer, sedan, "2035-01-01T10:00");
@@ -203,15 +268,44 @@ class Phase5IntegrationTest {
         post(create, customer, input).andExpect(status().isForbidden());
         var draft = post(create, admin, input).andExpect(status().isCreated())
                 .andExpect(jsonPath("$.amount").value(0.12)).andReturn();
-        String id = json.readTree(draft.getResponse().getContentAsByteArray()).get("id").asText();
+        var draftBody = json.readTree(draft.getResponse().getContentAsByteArray());
+        String id = draftBody.get("id").asText();
+        String number = draftBody.get("number").asText();
+        assertTrue(number.matches("QT-35-[0-9]{4,}"));
         mvc.perform(put("/api/quotations/" + id).header("Authorization", token(admin))
                 .contentType("application/json").content(json.writeValueAsString(input)))
                 .andExpect(status().isOk());
         post("/api/quotations/" + id + "/issue", admin, Map.of()).andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("ISSUED"))
                 .andExpect(jsonPath("$.snapshot.company").value("Fadilah Transportation"));
-        post(create, admin, input).andExpect(status().isCreated()).andExpect(jsonPath("$.revision").value(2));
+        var originalSnapshot = db.queryForObject("SELECT snapshot::text FROM quotation WHERE id=?::uuid", String.class, id);
+        var revision = post(create, admin, input).andExpect(status().isCreated()).andExpect(jsonPath("$.revision").value(2))
+                .andExpect(jsonPath("$.number").value(number + "-R01")).andReturn();
+        String revisionId = json.readTree(revision.getResponse().getContentAsByteArray()).get("id").asText();
+        post("/api/quotations/" + revisionId + "/issue", admin, Map.of()).andExpect(status().isOk());
+        post(create, admin, input).andExpect(status().isCreated())
+                .andExpect(jsonPath("$.number").value(number + "-R02"));
         assertEquals("SUPERSEDED", db.queryForObject("SELECT status FROM quotation WHERE id=?::uuid", String.class, id));
+        assertEquals(number, db.queryForObject("SELECT number FROM quotation WHERE id=?::uuid", String.class, id));
+        assertEquals(originalSnapshot, db.queryForObject("SELECT snapshot::text FROM quotation WHERE id=?::uuid", String.class, id));
+    }
+
+    @Test
+    void revisingALegacyQuotationPreservesItsOriginalNumberAndSnapshot() throws Exception {
+        availableSedan();
+        UUID booking = create(customer, sedan, "2035-01-01T10:00");
+        String legacy = "QUO-" + UUID.randomUUID();
+        UUID original = db.queryForObject("""
+                INSERT INTO quotation(booking_id, number, status, amount, valid_until, issued_by, issued_at, snapshot)
+                VALUES (?, ?, 'ISSUED', 0.12, '2035-01-01T02:00:00Z', ?, '2035-01-01T00:00:00Z', '{"legacy":true}')
+                RETURNING id
+                """, UUID.class, booking, legacy, admin);
+        post("/api/quotations?bookingId=" + booking, admin, Map.of("validUntil", "2035-01-01T02:00:00Z"))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.revision").value(2))
+                .andExpect(jsonPath("$.number").value(org.hamcrest.Matchers.matchesPattern("QT-35-[0-9]{4,}-R01")));
+        assertEquals(legacy + "|true", db.queryForObject(
+                "SELECT number || '|' || (snapshot->>'legacy') FROM quotation WHERE id=?", String.class, original));
     }
 
     @Test
@@ -267,7 +361,7 @@ class Phase5IntegrationTest {
         post(decision, admin, Map.of("decision", "APPROVE")).andExpect(status().isConflict());
         recordOrder(booking, new byte[]{1, 2, 3}).andExpect(status().isBadRequest());
         recordOrder(booking, syntheticPdf(true)).andExpect(status().isBadRequest());
-        UUID id = created(recordOrder(booking, pdf));
+        UUID id = created(recordOrder(booking, pdf).andExpect(jsonPath("$.reference").value("SYN-001")));
         mvc.perform(get("/api/purchase-orders/" + id + "/pdf").param("download", "true")
                 .header("Authorization", token(customer))).andExpect(status().isOk())
                 .andExpect(content().bytes(pdf)).andExpect(header().string("Content-Type", "application/pdf"));
@@ -381,8 +475,11 @@ class Phase5IntegrationTest {
         db.update("UPDATE account SET full_name='Synthetic Customer Before' WHERE id=?", customer);
         UUID booking = create(customer, sedan, "2035-01-01T10:00");
         String reference = db.queryForObject("SELECT reference FROM booking WHERE id=?", String.class, booking);
+        assertTrue(reference.matches("BK-35-[0-9]{4,}"));
         var quotationInput = Map.of("validUntil", "2035-01-01T01:59:00Z", "terms", "Synthetic terms");
-        String quoteId = http("POST", "/api/quotations?bookingId=" + booking, admin, quotationInput, 201).get("id").asText();
+        var quote = http("POST", "/api/quotations?bookingId=" + booking, admin, quotationInput, 201);
+        String quoteId = quote.get("id").asText();
+        String quoteNumber = quote.get("number").asText();
         String quotePath = "/api/quotations/" + quoteId;
         String base = "/api/business-documents";
         UUID other = customer("VERIFIED", "ACTIVE");
@@ -397,13 +494,34 @@ class Phase5IntegrationTest {
         UUID trip = tripId(booking);
         completeTripForDocuments(booking, trip);
         confirmChargesForDocuments(trip);
-        String invoice = http("POST", "/api/invoices?tripId=" + trip, admin, null, 201).get("id").asText();
-        String receipt = http("POST", "/api/receipts?invoiceId=" + invoice, admin,
+        var invoiceData = http("POST", "/api/invoices?tripId=" + trip, admin, null, 201);
+        String invoice = invoiceData.get("id").asText();
+        String invoiceNumber = invoiceData.get("number").asText();
+        assertTrue(invoiceNumber.matches("INV-35-[0-9]{4,}"));
+        var receiptData = http("POST", "/api/receipts?invoiceId=" + invoice, admin,
                 Map.of("amountReceived", 3.49, "paymentMethod", "Transfer",
                         "paymentDate", "2035-01-01T00:00:00Z", "paymentReference", "SYN-BANK",
-                        "remarks", "Internal administration note"), 201).get("id").asText();
+                        "remarks", "Internal administration note"), 201);
+        String receipt = receiptData.get("id").asText();
+        String receiptNumber = receiptData.get("number").asText();
+        assertTrue(receiptNumber.matches("RCT-35-[0-9]{4,}"));
+        assertEquals(invoice, http("GET", base + "?documentReference=" + invoiceNumber.toLowerCase(Locale.ROOT),
+                customer, null, 200).get("items").get(0).get("id").asText());
+        assertEquals(reference, http("GET", "/api/trips?bookingId=" + booking, customer, null, 200)
+                .get("items").get(0).get("bookingReference").asText());
+        assertEquals(4, http("GET", base + "?bookingId=" + booking, customer, null, 200).get("total").asInt());
+        assertTrue(db.queryForObject("""
+                SELECT description LIKE ? FROM notification WHERE account_id=? AND type='RECEIPT_GENERATED'
+                """, Boolean.class, "%" + receiptNumber + "%" + reference + "%", customer));
         db.update("UPDATE account SET full_name='Synthetic Customer After' WHERE id=?", customer);
         var page = http("GET", base + "?reference=" + reference + "&size=2", customer, null, 200);
+        String legacyReference = "BK-" + UUID.randomUUID();
+        db.update("UPDATE booking SET legacy_reference=? WHERE id=?", legacyReference, booking);
+        assertEquals(reference, http("GET", "/api/bookings?reference=" + legacyReference,
+                customer, null, 200).get("items").get(0).get("reference").asText());
+        assertEquals(reference, http("GET", "/api/trips?reference=" + legacyReference,
+                customer, null, 200).get("items").get(0).get("bookingReference").asText());
+        assertEquals(4, http("GET", base + "?reference=" + legacyReference, customer, null, 200).get("total").asInt());
         assertEquals(2, page.get("items").size());
         assertEquals(4, page.get("total").asInt());
         assertEquals(2, http("GET", base + "?reference=" + reference + "&size=2&page=1",
@@ -419,11 +537,12 @@ class Phase5IntegrationTest {
                 .get("document").get("snapshot").get("customer").asText());
         assertTrue(http("GET", base + "/RECEIPT/" + receipt, customer, null, 200).get("document").get("remarks").isNull());
         inspectPdf("quotation", documentHttp(base + "/QUOTATION/" + quoteId + "/pdf", customer, 200),
-                "Synthetic Customer Before", "Synthetic Transport Buyer", "MYR 0.12");
+                quoteNumber, reference, "Synthetic Customer Before", "Synthetic Transport Buyer", "QUOTED TOTAL", "RM 0.12");
         inspectPdf("invoice", documentHttp(base + "/INVOICE/" + invoice + "/pdf?download=true", customer, 200),
-                "Synthetic Customer Before", "Actual toll: MYR 0.13", "Extra charge: MYR 3.00", "Total: MYR 3.49");
+                invoiceNumber, reference, "Synthetic Customer Before", "Actual toll", "0.13",
+                "Extra charge", "3.00", "RM 3.49");
         inspectPdf("receipt", documentHttp(base + "/RECEIPT/" + receipt + "/pdf", admin, 200),
-                "Synthetic Customer Before", "Total received: MYR 3.49", "SYN-BANK");
+                "Synthetic Customer Before", "TOTAL RECEIVED", "RM 3.49", "SYN-BANK");
         assertArrayEquals(originalPo, documentHttp(base + "/PURCHASE_ORDER/" + orderId + "/pdf", customer, 200));
         documentHttp(base + "/PURCHASE_ORDER/" + orderId + "/pdf", other, 404);
         documentHttp(base + "/RECEIPT/" + receipt + "/pdf", driverRole, 403);
@@ -467,8 +586,9 @@ class Phase5IntegrationTest {
     private static void inspectPdf(String type, byte[] bytes, String... expected) throws Exception {
         try (var document = org.apache.pdfbox.Loader.loadPDF(bytes)) {
             var text = new org.apache.pdfbox.text.PDFTextStripper().getText(document);
-            assertTrue(text.contains("Fadilah Transportation"));
-            assertTrue(text.contains("Provisional template"));
+            assertTrue(text.contains("FADILAH") && text.contains(
+                    type.equals("invoice") ? "TRANSPORTION" : "TRANSPORTATION"));
+            assertFalse(text.contains("Provisional template"));
             for (var field : expected) assertTrue(text.contains(field), text);
             assertFalse(text.contains("Synthetic Customer After"));
             String location = System.getenv("DILADRIVE_PHASE7_SAMPLES_DIR");
@@ -534,6 +654,50 @@ class Phase5IntegrationTest {
     }
 
     @Test
+    void recommendsSmallestEligibleCategoryAcrossAllPassengerBands() throws Exception {
+        var limits = List.of(4, 5, 8, 11, 15);
+        var ids = db.queryForList("SELECT id FROM vehicle_category ORDER BY max_passengers", UUID.class);
+        assertEquals(limits, db.queryForList("SELECT max_passengers FROM vehicle_category ORDER BY max_passengers", Integer.class));
+        var vehicles = new java.util.ArrayList<UUID>();
+        db.update("UPDATE vehicle_category SET rate_per_km=2.00");
+        try {
+            for (int index = 0; index < ids.size(); index++) {
+                vehicles.add(vehicle(ids.get(index), limits.get(index), index == 0 ? 4 : 8,
+                        "ACTIVE", "ACTIVE", "2099-01-01", "2099-01-01"));
+            }
+            var request = input(null, "2035-01-01T10:00");
+            int first = 1;
+            for (int index = 0; index < ids.size(); index++) {
+                for (int passengers = first; passengers <= limits.get(index); passengers++) {
+                    request.put("passengers", passengers);
+                    post("/api/bookings/estimate", customer, request).andExpect(status().isOk())
+                            .andExpect(jsonPath("$.recommendedCategoryId").value(ids.get(index).toString()));
+                }
+                first = limits.get(index) + 1;
+            }
+            request.put("passengers", 16);
+            post("/api/bookings/estimate", customer, request).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.categories").isEmpty());
+            request.put("passengers", 1);
+            request.put("luggage", Map.of("small", 0, "medium", 1, "large", 1));
+            post("/api/bookings/estimate", customer, request).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.recommendedCategoryId").value(mpv.toString()));
+            request.put("luggage", Map.of("small", 9, "medium", 0, "large", 0));
+            post("/api/bookings/estimate", customer, request).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.categories").isEmpty());
+            request.put("luggage", Map.of("small", 1, "medium", 0, "large", 0));
+            db.update("UPDATE vehicle SET status='MAINTENANCE' WHERE id=?", vehicles.getFirst());
+            post("/api/bookings/estimate", customer, request).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.recommendedCategoryId").value(mpv.toString()));
+            db.update("UPDATE vehicle_category SET rate_per_km=NULL WHERE id=?", mpv);
+            post("/api/bookings/estimate", customer, request).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.recommendedCategoryId").value(ids.get(2).toString()));
+        } finally {
+            db.update("UPDATE vehicle_category SET rate_per_km=NULL");
+        }
+    }
+
+    @Test
     void rejectsIneligibleCustomersInvalidInputsAndUnsuitableResources() throws Exception {
         var sample = input(sedan, "2035-01-01T10:00");
         post("/api/bookings", customer("PENDING", "ACTIVE"), sample).andExpect(status().isConflict());
@@ -593,14 +757,30 @@ class Phase5IntegrationTest {
         String reference = db.queryForObject("SELECT reference FROM booking WHERE id=?", String.class,id);
         mvc.perform(get("/api/bookings/" + id).header("Authorization",token(customer))).andExpect(status().isOk())
                 .andExpect(jsonPath("$.reference").value(reference))
-                .andExpect(jsonPath("$.assignedResource").value(org.hamcrest.Matchers.nullValue()));
+                .andExpect(jsonPath("$.assignedResource").value(org.hamcrest.Matchers.nullValue()))
+                .andExpect(jsonPath("$.assignment").value(org.hamcrest.Matchers.nullValue()))
+                .andExpect(jsonPath("$.createdAt").isNotEmpty());
+        mvc.perform(get("/api/bookings").header("Authorization",token(customer)).param("reference",reference))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items[0].assignment").value(org.hamcrest.Matchers.nullValue()))
+                .andExpect(jsonPath("$.items[0].assignedResource").value(org.hamcrest.Matchers.nullValue()));
+        mvc.perform(get("/api/bookings/" + id).header("Authorization",token(admin)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.assignment.status").value("HELD"))
+                .andExpect(jsonPath("$.assignment.resource.driverId").isNotEmpty())
+                .andExpect(jsonPath("$.assignment.resource.vehicleId").isNotEmpty())
+                .andExpect(jsonPath("$.assignment.reservedFrom").isNotEmpty())
+                .andExpect(jsonPath("$.assignment.reservedUntil").isNotEmpty())
+                .andExpect(jsonPath("$.assignment.confirmedAt").value(org.hamcrest.Matchers.nullValue()));
         mvc.perform(get("/api/bookings/" + id).header("Authorization",token(other))).andExpect(status().isNotFound());
         mvc.perform(get("/api/bookings").header("Authorization",token(other))).andExpect(status().isOk())
                 .andExpect(jsonPath("$.total").value(0));
         mvc.perform(get("/api/bookings").header("Authorization",token(admin)).param("reference",reference)
                         .param("from","2035-01-01").param("to","2035-01-01").param("status","PENDING").param("size","1"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.total").value(1))
-                .andExpect(jsonPath("$.items[0].id").value(id.toString()));
+                .andExpect(jsonPath("$.items[0].id").value(id.toString()))
+                .andExpect(jsonPath("$.items[0].assignment.status").value("HELD"))
+                .andExpect(jsonPath("$.items[0].createdAt").isNotEmpty());
         mvc.perform(get("/api/bookings/" + id).header("Authorization",token(account("DRIVER","ACTIVE"))))
                 .andExpect(status().isForbidden());
     }
@@ -653,7 +833,8 @@ class Phase5IntegrationTest {
         post(path + "/decision",customer,Map.of("decision","APPROVE")).andExpect(status().isForbidden());
         post(path + "/decision",admin,Map.of("decision","APPROVE")).andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("ASSIGNED"))
-                .andExpect(jsonPath("$.assignedResource.vehicleId").value(originalVehicle.toString()));
+                .andExpect(jsonPath("$.assignedResource.vehicleId").value(originalVehicle.toString()))
+                .andExpect(jsonPath("$.assignment.confirmedAt").isNotEmpty());
         assertEquals(hold, assignment(booking,"CONFIRMED"));
         assertEquals(hold,db.queryForObject("SELECT assignment_id FROM trip WHERE booking_id=? AND status='ASSIGNED'",UUID.class,booking));
         assertEquals(admin,db.queryForObject("SELECT verified_by FROM booking WHERE id=? AND verified_at IS NOT NULL",UUID.class,booking));
@@ -838,6 +1019,15 @@ class Phase5IntegrationTest {
         uploadProof(trip,driver,image).andExpect(status().isOk()).andExpect(jsonPath("$.proofAvailable").value(true))
                 .andExpect(jsonPath("$.proofKey").doesNotExist());
         var initial=proofPath(trip);
+        mvc.perform(get("/api/trips/"+trip).header("Authorization",token(admin)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.proofUploadedAt").isNotEmpty())
+                .andExpect(jsonPath("$.assignmentConfirmedAt").isNotEmpty())
+                .andExpect(jsonPath("$.assignmentHistory[0].reservedFrom").isNotEmpty())
+                .andExpect(jsonPath("$.assignmentHistory[0].reservedUntil").isNotEmpty())
+                .andExpect(jsonPath("$.assignmentHistory[0].confirmedAt").isNotEmpty());
+        mvc.perform(get("/api/trips/"+trip).header("Authorization",token(customer)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.proofUploadedAt").value(org.hamcrest.Matchers.nullValue()))
+                .andExpect(jsonPath("$.assignmentConfirmedAt").value(org.hamcrest.Matchers.nullValue()));
         assertTrue(java.nio.file.Files.exists(initial));
         var fake=new org.springframework.mock.web.MockMultipartFile("image","fake.png","image/png",new byte[]{1,2});
         uploadProof(trip,driver,fake).andExpect(status().isBadRequest());
@@ -915,6 +1105,54 @@ class Phase5IntegrationTest {
         for(String status : List.of("ON_THE_WAY","ARRIVED_PICKUP","PICKED_UP","ARRIVED_DESTINATION")){
             milestone(trip,driver,status).andExpect(status().isOk());
         }
+    }
+
+    @Test
+    void calculatesFypChargesFromTheHistoricalFareAfterPricingChanges() throws Exception {
+        UUID vehicle = availableSedan();
+        mvc.perform(put("/api/vehicle-categories/" + sedan + "/pricing")
+                .header("Authorization", token(customer)).contentType("application/json")
+                .content("{\"ratePerKm\":2.00}")).andExpect(status().isForbidden());
+        mvc.perform(put("/api/vehicle-categories/" + sedan + "/pricing")
+                .header("Authorization", token(admin)).contentType("application/json")
+                .content("{\"ratePerKm\":2.00}")).andExpect(status().isOk());
+        var input = input(sedan, "2035-01-01T10:00");
+        input.put("pickup", Map.of("address", "Fixture origin", "latitude", 6, "longitude", 101));
+        long bookingsBefore = count("booking");
+        long assignmentsBefore = count("assignment");
+        input.put("acceptedFare", new BigDecimal("99.99"));
+        post("/api/bookings", customer, input).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.detail").value("Estimated fare changed. Refresh the estimate before confirming."));
+        assertEquals(bookingsBefore, count("booking"));
+        assertEquals(assignmentsBefore, count("assignment"));
+        input.put("acceptedFare", new BigDecimal("100.00"));
+        var created = post("/api/bookings", customer, input).andExpect(status().isCreated()).andReturn();
+        UUID booking = UUID.fromString(json.readTree(created.getResponse().getContentAsString()).get("id").asText());
+        post("/api/bookings/" + booking + "/decision", admin, Map.of("decision", "APPROVE"))
+                .andExpect(status().isOk());
+        UUID trip = tripId(booking);
+        UUID driver = driverId(vehicle);
+        arriveDestination(trip, driver);
+        uploadProof(trip, driver, Phase3IntegrationTest.image("image")).andExpect(status().isOk());
+        milestone(trip, driver, "COMPLETED").andExpect(status().isOk());
+        mvc.perform(put("/api/vehicle-categories/" + sedan + "/pricing")
+                .header("Authorization", token(admin)).contentType("application/json")
+                .content("{\"ratePerKm\":9.99}")).andExpect(status().isOk());
+        assertEquals("50.00|2.00|100.00", db.queryForObject("""
+                SELECT distance_km || '|' || rate_snapshot || '|' || estimated_fare
+                FROM booking WHERE id=?
+                """, String.class, booking));
+
+        String path = "/api/trips/" + trip + "/charges/preview";
+        for (int minutes : List.of(0, 1, 30, 45, 60, 90)) {
+            post(path, admin, Map.of("tollFee", 0, "parkingFee", 0, "extraMinutes", minutes))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.extraCharge").value(minutes))
+                    .andExpect(jsonPath("$.finalFare").value(100 + minutes));
+        }
+        post(path, admin, Map.of("tollFee", 8.50, "parkingFee", 5, "extraMinutes", 45))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.finalFare").value(158.50));
+        post(path, admin, Map.of("tollFee", -1, "parkingFee", 0, "extraMinutes", 0))
+                .andExpect(status().isBadRequest());
     }
 
     @Test
@@ -1121,6 +1359,46 @@ class Phase5IntegrationTest {
                     java.net.http.HttpResponse.BodyHandlers.ofString());
             assertEquals(expected,response.statusCode(),response::body);
             return json.readTree(response.body());
+        }
+    }
+
+    @Test
+    void customerRegistrationThroughDriverCompletionAndCustomerDocuments() throws Exception {
+        UUID vehicle = availableSedan();
+        UUID driver = driverId(vehicle);
+        String email = UUID.randomUUID() + "@example.test";
+        UUID rider = created(mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                .post("/api/accounts/register").contentType("application/json")
+                .content(json.writeValueAsBytes(Map.of(
+                        "identity", Map.of("email", email, "password", UUID.randomUUID().toString(), "fullName", "Synthetic Rider"),
+                        "customer", Map.of("type", "INDIVIDUAL"))))));
+        http("POST", "/api/accounts/" + rider + "/verification", admin, Map.of("decision", "VERIFIED"), 200);
+        UUID booking = create(rider, sedan, "2035-01-01T10:00");
+        http("POST", "/api/bookings/" + booking + "/decision", admin, Map.of("decision", "APPROVE"), 200);
+        UUID trip = tripId(booking);
+        String path = "/api/trips/" + trip;
+        assertEquals(trip.toString(), http("GET", "/api/trips?scope=ACTIVE", driver, null, 200)
+                .get("items").get(0).get("id").asText());
+        for (String next : List.of("ON_THE_WAY", "ARRIVED_PICKUP", "PICKED_UP", "ARRIVED_DESTINATION")) {
+            milestone(trip, driver, next).andExpect(status().isOk());
+            assertEquals(next, http("GET", path, rider, null, 200).get("status").asText());
+            assertEquals(next, http("GET", path, admin, null, 200).get("status").asText());
+        }
+        milestone(trip, driver, "COMPLETED").andExpect(status().isConflict());
+        uploadProof(trip, driver, Phase3IntegrationTest.image("image")).andExpect(status().isOk());
+        milestone(trip, driver, "COMPLETED").andExpect(status().isOk());
+        assertEquals("COMPLETED", http("GET", "/api/bookings/" + booking, rider, null, 200).get("status").asText());
+        assertNotNull(http("GET", path, admin, null, 200).get("milestones").get("completedAt").textValue());
+        confirmChargesForDocuments(trip);
+        UUID invoice = created(post("/api/invoices?tripId=" + trip, admin, Map.of()));
+        UUID receipt = created(post("/api/receipts?invoiceId=" + invoice, admin,
+                Map.of("amountReceived", "3.49", "paymentMethod", "Transfer",
+                        "paymentDate", NOW.toString(), "paymentReference", "SYN-PHASE-10C")));
+        for (String document : List.of("INVOICE/" + invoice, "RECEIPT/" + receipt)) {
+            String documentPath = "/api/business-documents/" + document;
+            http("GET", documentPath, rider, null, 200);
+            mvc.perform(get(documentPath + "/pdf").header("Authorization", token(rider)))
+                    .andExpect(status().isOk()).andExpect(content().contentType("application/pdf"));
         }
     }
 

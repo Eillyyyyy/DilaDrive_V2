@@ -49,12 +49,14 @@ public class BookingService {
     private final BookingMapper mapper;
     private final RoutingService routes;
     private final Clock clock;
+    private final ReferenceNumbers references;
     private final int buffer;
 
     public BookingService(BookingRepository bookings, BookingDocumentRepository documents,
                           AssignmentRepository assignments, BookingEligibility eligibility,
                           AccountRepository accounts, VehicleCategoryRepository categories, ReservationResources resources,
                           BookingNotifications notifications, BookingMapper mapper, RoutingService routes, Clock clock,
+                          ReferenceNumbers references,
                           @Value("${diladrive.scheduling.buffer-minutes}") int buffer) {
         this.bookings = bookings;
         this.documents = documents;
@@ -67,6 +69,7 @@ public class BookingService {
         this.mapper = mapper;
         this.routes = routes;
         this.clock = clock;
+        this.references = references;
         this.buffer = buffer;
     }
 
@@ -91,7 +94,7 @@ public class BookingService {
         resources.candidates(plan, ignore).forEach(candidate -> ids.add(candidate.getCategoryId()));
         var available = ids.stream().map(categories::findById).flatMap(java.util.Optional::stream)
                 .filter(category -> category.getRatePerKm() != null)
-                .map(category -> new BookingView.Category(category.getId(), category.getName(), category.getRatePerKm(),
+                .map(category -> new BookingView.Category(category.getId(), category.getName(), category.getMaxPassengers(), category.getRatePerKm(),
                         plan.fare(category.getRatePerKm()))).toList();
         return new BookingView.Estimate(plan.distance(), BookingMapper.local(plan.pickup()), BookingMapper.local(plan.end()),
                 buffer, plan.luggagePoints(), available.isEmpty() ? null : available.getFirst().id(), available);
@@ -106,8 +109,13 @@ public class BookingService {
         var candidate = resources.select(plan, category, null, null);
         var vehicle = resources.lockAndCheck(candidate, null, null, category, plan, null);
         requireOpenPickup(plan);
-        var booking = new Booking("BK-" + UUID.randomUUID(), customer);
-        booking.replaceDetails(details(input, plan, vehicle.getCategory()));
+        var details = details(input, plan, vehicle.getCategory());
+        if (input.acceptedFare() != null && details.estimatedFare().compareTo(input.acceptedFare()) != 0) {
+            throw new ServiceProblem(CONFLICT, "Estimated fare changed. Refresh the estimate before confirming.");
+        }
+        var createdAt = clock.instant().truncatedTo(ChronoUnit.MICROS);
+        var booking = new Booking(references.next(ReferenceNumbers.Type.BK, createdAt), customer, createdAt);
+        booking.replaceDetails(details);
         bookings.saveAndFlush(booking);
         assignments.saveAndFlush(new Assignment(booking, vehicle, plan.pickup(), plan.until()));
         notifications.admins(booking, "BOOKING_CREATED", "New booking");
@@ -125,9 +133,10 @@ public class BookingService {
                 from == null ? null : from.atStartOfDay(BookingPlan.ZONE).toInstant(),
                 to == null ? null : to.plusDays(1).atStartOfDay(BookingPlan.ZONE).toInstant(),
                 PageRequest.of(page, size, Sort.by("pickupAt", "id")));
-        var visible = visibleAssignments(result.stream().map(Booking::getId).toList()).stream()
+        boolean admin = role != Account.Role.CUSTOMER;
+        var visible = visibleAssignments(result.stream().map(Booking::getId).toList(), admin).stream()
                 .collect(Collectors.toMap(a -> a.getBooking().getId(), Function.identity()));
-        return new BookingPage(result.stream().map(b -> mapper.view(b, visible.get(b.getId()))).toList(),
+        return new BookingPage(result.stream().map(b -> mapper.view(b, visible.get(b.getId()), admin)).toList(),
                 page, size, result.getTotalElements());
     }
 
@@ -148,7 +157,7 @@ public class BookingService {
                 category, plan, hold.getId());
         requireOpenPickup(plan);
         var details = details(input, plan, vehicle.getCategory());
-        if (!booking.getCategory().getId().equals(category)
+        if (request.acceptance() != null || !booking.getCategory().getId().equals(category)
                 || booking.getEstimatedFare().compareTo(details.estimatedFare()) != 0) {
             var acceptance = request.acceptance();
             if (acceptance == null || !category.equals(acceptance.categoryId())
@@ -199,12 +208,15 @@ public class BookingService {
         var role = viewer(actor);
         var booking = bookings.findById(id).orElseThrow(BookingService::missing);
         if (role == Account.Role.CUSTOMER && !booking.getCustomer().getAccount().getId().equals(actor)) throw missing();
-        return mapper.view(booking, visibleAssignments(List.of(id)).stream().findFirst().orElse(null));
+        boolean admin = role != Account.Role.CUSTOMER;
+        return mapper.view(booking, visibleAssignments(List.of(id), admin).stream().findFirst().orElse(null), admin);
     }
 
-    private List<Assignment> visibleAssignments(List<UUID> ids) {
+    private List<Assignment> visibleAssignments(List<UUID> ids, boolean admin) {
         if (ids.isEmpty()) return List.of();
-        return assignments.findByBookingIdInAndStatusIn(ids, List.of(Assignment.Status.CONFIRMED, Assignment.Status.COMPLETED));
+        var statuses = admin ? List.of(Assignment.Status.HELD, Assignment.Status.CONFIRMED, Assignment.Status.COMPLETED)
+                : List.of(Assignment.Status.CONFIRMED, Assignment.Status.COMPLETED);
+        return assignments.findByBookingIdInAndStatusIn(ids, statuses);
     }
 
     private Account.Role viewer(UUID actor) {
